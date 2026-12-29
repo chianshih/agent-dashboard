@@ -2,7 +2,7 @@
 
 [產品首頁](../README.md) · [使用手冊](USER_GUIDE.md) · [從原始碼安裝](#per-user-installation-from-source) · [建立 Ubuntu 套件](#build-a-prototype-package) · [桌面測試](#desktop-checks)
 
-以下指令皆從專案根目錄執行。一般使用者可直接[安裝現成的 .deb](USER_GUIDE.md#ubuntu-2404-prototype-for-colleagues)。
+以下指令皆從專案根目錄執行。一般使用者可直接[安裝現成的 .deb](USER_GUIDE.md#安裝)。
 
 ## Development
 
