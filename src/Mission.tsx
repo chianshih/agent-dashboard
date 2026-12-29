@@ -1,0 +1,271 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { Profile } from "./Agents";
+import type { Repo } from "./GitPanel";
+import { activeStates, room, stateName, workerName, type Handoff, type WorkerTab } from "./ProjectRoom";
+
+const icons: Record<string, string> = {
+  simple: "M5 5h14M5 12h14M5 19h8",
+  coding: "M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
+  report: "M5 3h9l5 5v13H5z M14 3v6h5M9 13h6m-6 4h4",
+  research: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zm-2 5 6 6",
+  qa: "M4 12l5 5L20 6",
+  review: "M4 4h16v13H9l-5 4z M8 10l3 3 5-5",
+  chat: "M4 6l6 6-6 6m9-1h7",
+};
+function Icon({ kind }: { kind: string }) {
+  return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+    strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" aria-hidden="true">
+    <path d={icons[kind] ?? icons.chat} />
+  </svg>;
+}
+
+function profileOf(item: WorkerTab): Profile {
+  return JSON.parse(item.profile);
+}
+function modelName(item: WorkerTab, observed?: string) {
+  const { provider, model } = profileOf(item);
+  const value = observed || model;
+  if (!value) return provider === "claude" ? "Claude default" : "Codex default";
+  const codex = value.match(/^gpt-([\d.]+)-(astra|sol|terra|luna)$/);
+  if (codex) return codex[2][0].toUpperCase() + codex[2].slice(1) + " " + codex[1];
+  return value.replace(/^claude-/, "").replace(/^(opus|sonnet|haiku)(?:-(\d+)-(\d+))?$/,
+    (_, name, major, minor) => name[0].toUpperCase() + name.slice(1) + (major ? " " + major + "." + minor : ""));
+}
+function elapsed(item: WorkerTab) {
+  if (!item.created) return "";
+  const end = activeStates.has(item.state) ? Date.now() / 1000 : item.updated;
+  const s = Math.max(0, Math.floor(end - item.created));
+  if (s >= 3600) return Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m";
+  if (s === 0) return "<1s";
+  return s >= 60 ? Math.floor(s / 60) + "m " + s % 60 + "s" : s + "s";
+}
+const clock = (s: number) => new Date(s * 1000).toLocaleTimeString([], {hour12:false});
+function Status({ state }: { state: string }) {
+  return <small className="missionStatus" data-state={state}><i />{stateName(state)}</small>;
+}
+
+export function WorkerTree({ items, selected, select, chatTab }: {
+  items: WorkerTab[];
+  selected?: string;
+  select: (item: WorkerTab) => void;
+  chatTab: (id: string) => ReactNode;
+}) {
+  const [folded, setFolded] = useState(false);
+  const ids = new Set(items.map((item) => item.id));
+  const selectedHere = selected && ids.has(selected) ? selected : undefined;
+  useEffect(() => {
+    if (selectedHere) setFolded(false);
+  }, [selectedHere]);
+  useEffect(() => {
+    if (selectedHere && !folded) {
+      document.querySelector('.workerItem[aria-pressed="true"]')?.scrollIntoView({block: "nearest"});
+    }
+  }, [selectedHere, folded]);
+  const running = items.filter((item) => activeStates.has(item.state)).length;
+  function branch(parent: string): ReactNode {
+    const children = items.filter((item) => (ids.has(item.parent) ? item.parent : "") === parent);
+    if (!children.length) return null;
+    return (
+      <ul className="workerTree" aria-label={parent ? "Follow-up missions" : "Delegated missions"}>
+        {children.map((item) => (
+          <li key={item.id}>
+            <button className="workerItem" data-role={item.role}
+              title={item.task + (item.preview ? "\n\n" + item.preview : "")}
+              aria-pressed={selected === item.id} onClick={() => select(item)}>
+              <span className="missionHeading">
+                <Icon kind={item.role}/><b>{item.role}</b><Status state={item.state}/>
+              </span>
+              <span className="missionTask">{item.task}</span>
+              {item.latest && <span className="missionLatest" title={clock(item.latest.created)}>
+                #{item.step_count} · {item.latest.label}
+              </span>}
+              <span className="missionMeta"><span>{modelName(item)}</span><time>{elapsed(item)}</time></span>
+            </button>
+            {chatTab(item.id)}
+            {branch(item.id)}
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  if (!items.length) return null;
+  return <>
+    <button className="missionFold" aria-expanded={!folded} onClick={() => setFolded(!folded)}>
+      <span>{folded ? "▸" : "▾"} Mission agents</span>
+      <small>{running ? running + " active" : items.length}</small>
+    </button>
+    {!folded && branch("")}
+  </>;
+}
+
+function MissionFiles({ path, work, project, reload }: {
+  path: string; work: Handoff; project: number; reload: () => void;
+}) {
+  const { state, id, recovery } = work;
+  const [files, setFiles] = useState<Repo["files"]>();
+  const [selected, setSelected] = useState<string>();
+  const [patch, setPatch] = useState("");
+  const [error, setError] = useState("");
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    let live = true;
+    let timer = 0;
+    setError("");
+    room<Repo["files"]>(project, "changes", {id}).then((changes) => {
+      if (live) setFiles(changes);
+    }).catch((e) => { if (live) setError(String(e)); }).finally(() => {
+      if (live && state === "running") timer = window.setTimeout(() => refresh((n) => n + 1), 5000);
+    });
+    return () => { live = false; clearTimeout(timer); };
+  }, [id, project, state, revision]);
+  useEffect(() => {
+    if (!selected) return;
+    let live = true;
+    setPatch("Loading…");
+    const file = files?.find((f) => f.file === selected);
+    const staged = file?.work === " ";
+    invoke<string>("git_diff", {path, file: selected, staged})
+      .then((text) => {
+        if (!live) return;
+        const body = file?.work === "?" && /\.md$/i.test(selected)
+          ? text.match(/^@@ .*@@.*\n([\s\S]*)/m)?.[1] : undefined;
+        setPatch(body === undefined ? text : body.replace(/^\+/gm, ""));
+      })
+      .catch((e) => { if (live) setPatch(String(e)); });
+    return () => { live = false; };
+  }, [path, selected, files]);
+  const recovered = new Set(recovery?.files);
+  const visible = [...(files ?? [])].sort((a, b) => Number(recovered.has(b.file)) - Number(recovered.has(a.file)));
+  return <div className="missionBox missionFiles">
+    <div className="missionHeading"><h3>Worktree changes {files && " · " + files.length}</h3>
+      <button onClick={() => {setSelected(undefined); refresh((n) => n + 1); reload();}}>Refresh</button>
+    </div>
+    {error ? <p role="alert">{error}</p> : !files ? <p>Checking files…</p> :
+      !files.length ? <p>No uncommitted changes</p> :
+      visible.slice(0, 100).map((file) => (
+        <div key={file.file}>
+          <button className="missionFile" aria-expanded={selected === file.file}
+            onClick={() => setSelected(selected === file.file ? undefined : file.file)}>
+            <Icon kind="report"/><span>{file.file}</span>
+            <small>{recovered.has(file.file) ? "Recovered" : file.work === "?" ? "New" : (file.index + file.work).trim()} {selected === file.file ? "▾" : "▸"}</small>
+          </button>
+          {selected === file.file && <pre>{patch}</pre>}
+        </div>
+      ))}
+    {files && files.length > 100 && <small>Showing the first 100 files</small>}
+  </div>;
+}
+
+function Evidence({ text }: {text: string}) {
+  let content = text;
+  try { content = JSON.stringify(JSON.parse(text), null, 2); } catch { /* Plain text */ }
+  return <details className="missionBox"><summary>Evidence</summary><pre>{content}</pre></details>;
+}
+
+export function WorkerPane({ worker, chat }: {
+  worker: WorkerTab;
+  chat: (profile: Profile, worktree: string) => void;
+}) {
+  const [revision, reload] = useState(0);
+  const [work, setWork] = useState<Handoff>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let disposed = false;
+    let timer = 0;
+    async function read() {
+      try {
+        const data = await room<Handoff>(worker.project, "job", { id: worker.id });
+        if (disposed) return;
+        setWork(data);
+        setError("");
+        if (activeStates.has(data.state)) timer = window.setTimeout(read, 900);
+      } catch (e) {
+        if (disposed) return;
+        setError(String(e));
+        timer = window.setTimeout(read, 2500);
+      }
+    }
+    void read();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [worker.id, worker.project, worker.state, revision]);
+  const active = work && activeStates.has(work.state);
+  const [result, ...reviews] = (work?.summary ?? "").trim().split("\nMain review: ");
+  const verdict = reviews.join("\nMain review: ");
+  return (
+    <section className="workerPane" aria-label={workerName(worker)}>
+      {error && <p role="alert">{error}</p>}
+      {!work ? !error && <p>Loading mission…</p> : <>
+        <div className="missionBanner" data-role={worker.role}>
+          <div className="missionIcon"><Icon kind={worker.role} /></div>
+          <div className="missionTitle">
+            <small>Mission agent · {worker.path.split("/").pop()} · {worker.id.slice(0, 8)}</small>
+            <div className="missionHeading"><h2>{worker.role === "qa" ? "QA" : worker.role}</h2><Status state={work.state}/></div>
+          </div>
+          <div className="workerActions">
+            {active ? <small>Chat available after review</small> : work.chat_error ? (
+              <small>{work.chat_error}</small>
+            ) : work.worktree && (
+              <button className="primary" onClick={() => chat(profileOf(work), work.worktree!)}>
+                <Icon kind="chat"/>Chat in terminal
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="missionFacts">
+          <div><small>Model</small><b title={work.native_model || profileOf(work).model}>{modelName(work, work.native_model)}</b></div>
+          <div><small>Elapsed</small><b>{elapsed(work)}</b></div>
+          <div><small>Created</small><b title={new Date(work.created * 1000).toLocaleString()}>{clock(work.created)}</b></div>
+          <div><small>Delegated by</small><b>{work.parent ? "Follow-up · " + work.parent.slice(0, 8) : "Main"}</b></div>
+        </div>
+        <div className="missionColumns">
+          <div>
+            <div className="missionBox">
+              <h3>Assignment</h3>
+              {work.task.length > 320 ? <details><summary>{work.task.split("\n")[0].slice(0, 160)}…</summary><pre>{work.task}</pre></details> : <pre>{work.task}</pre>}
+              <details><summary>Acceptance checks</summary><pre>{work.acceptance}</pre></details>
+            </div>
+            {work.recovery && <div className="missionBox missionRecovery">
+              <h3>Recovered files · Unverified</h3>
+              <p>Found {work.recovery.count} changed {work.recovery.count === 1 ? "file" : "files"} in the isolated worktree. Inspect the changes below before retrying or using them.</p>
+              <code>{work.recovery.worktree}</code>
+            </div>}
+            {work.recovery_error && <p role="alert">{work.recovery_error}</p>}
+            {result && <div className="missionBox"><h3>{work.state === "failed" ? "Run error" : "Result"}</h3><pre>{result}</pre></div>}
+            {verdict && <div className="missionBox"><h3>Main review</h3><pre>{verdict}</pre></div>}
+            {work.answer && <div className="missionBox"><h3>Decision</h3><pre>{work.answer}</pre></div>}
+            {work.worktree && work.state !== "queued" && <MissionFiles path={work.worktree}
+              work={work} project={worker.project} reload={() => reload((n) => n + 1)}/>}
+            {work.evidence && <Evidence text={work.evidence}/>}
+          </div>
+          <div>
+            {work.activity && <div className="missionBox">
+              <h3>Tool activity · {work.activity.count}</h3>
+              <ol className="missionSteps">
+                {[...work.activity.steps].reverse().map((step, i) =>
+                  <li key={work.activity!.count - i}><span>{step.label}</span><time>{clock(step.created)}</time></li>)}
+              </ol>
+              {work.activity.count > work.activity.steps.length && <small>Showing the latest {work.activity.steps.length} actions</small>}
+            </div>}
+            <div className="missionBox">
+              <h3>Activity</h3>
+              <ol className="missionTimeline">
+                {work.events?.map((event, i) => <li key={i}><b>{stateName(event.kind)}</b><time>{clock(event.created)}</time></li>)}
+              </ol>
+            </div>
+            <div className="missionBox">
+              <h3>Workspace</h3>
+              <small>Base revision</small><code title={work.base}>{work.base.slice(0, 12)}</code>
+              {work.source && <><small>Source handoff</small><code>{work.source.slice(0, 8)}</code></>}
+              {work.worktree && <><small>Worktree</small><code>{work.worktree}</code></>}
+              {!!work.excludes_changes && <p>Local changes were excluded at dispatch.</p>}
+            </div>
+          </div>
+        </div>
+        {work.log && <details className="missionBox missionLog">
+          <summary>Native CLI log</summary><pre>{work.log}</pre>
+        </details>}
+      </>}
+    </section>
+  );
+}

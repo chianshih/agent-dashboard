@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Agent Dashboard
+GenericName=AI development workspace
+Comment=Manage projects, terminals and mission agents for Claude Code and Codex
+Exec=agent-dashboard
+Icon=local.michael.dashboard
+Terminal=false
+Categories=Development;
+Keywords=Claude;Codex;AI;Terminal;Mission;
+StartupWMClass=Local.michael.dashboard
+StartupNotify=true

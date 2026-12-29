@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# Linux desktop smoke test with a private tmux server, test data and no model requests.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+npm run build >/dev/null
+root=$(mktemp -d)
+cleanup() {
+  if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; fi
+  TMUX_TMPDIR="$root" tmux -L claude-dashboard kill-server 2>/dev/null || true
+  python3 -c 'import shutil,sys;shutil.rmtree(sys.argv[1])' "$root"
+}
+trap cleanup EXIT
+mkdir "$root/src-tauri" "$root/test project" "$root/bin"
+cp -r src-tauri/{src,icons,Cargo.toml,Cargo.lock,tauri.conf.json,build.rs} "$root/src-tauri/"
+sed -i 's/local.michael.dashboard/local.michael.dashboard.smoke/' "$root/src-tauri/tauri.conf.json"
+cp -r dist "$root/"
+cp tests/desktop_smoke.js "$root/dist/probe.js"
+echo '<script type="module" src="/probe.js"></script>' >> "$root/dist/index.html"
+sed -i 's/^name = "claude-dashboard"/name = "dashboard-smoke"/' "$root/src-tauri/Cargo.toml" "$root/src-tauri/Cargo.lock"
+CARGO_TARGET_DIR="$PWD/src-tauri/target" cargo build --offline --manifest-path "$root/src-tauri/Cargo.toml" --features tauri/custom-protocol
+export SHELL=/bin/bash CLAUDE_CONFIG_DIR="$root/config" XDG_DATA_HOME="$root/data" TMUX_TMPDIR="$root" PATH="$root/bin:$PATH"
+unset TMUX
+export CODEX_HOME="$root/codex"
+mkdir -p "$CODEX_HOME" "$CLAUDE_CONFIG_DIR/cache/model-catalog"
+echo '{"models":[{"slug":"gpt-6.3-astra","visibility":"list"},{"slug":"fixture-visible","visibility":"list"},{"slug":"fixture-hidden","visibility":"hide"}]}' > "$CODEX_HOME/models_cache.json"
+echo '{"catalog":{"surface":"cc","config":{"models":[{"id":"claude-fixture","section":"main"}]}}}' > "$CLAUDE_CONFIG_DIR/cache/model-catalog/catalog.json"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/fixture" "$CLAUDE_CONFIG_DIR/sessions"
+(
+  cd "$root/test project"
+  git init -q -b main
+  git config user.name Test
+  git config user.email test@example.invalid
+  git config commit.gpgsign false
+  echo original > "test file"
+  git add .
+  git -c user.name=Test -c user.email=test@example.invalid commit --no-gpg-sign -qm Initial
+  echo updated >> "test file"
+)
+id=f7f534c6-c083-47e6-b31b-47273fb676e6
+cat >"$CLAUDE_CONFIG_DIR/projects/fixture/$id.jsonl" <<DATA
+{"type":"user","cwd":"$root/test project","message":{"content":"Test workspace"}}
+{"type":"assistant","timestamp":"$(date -u +%FT%TZ)","cwd":"$root/test project","message":{"id":"example","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":1000000,"output_tokens":0}}}
+DATA
+cat > "$root/bin/claude" <<'MOCK'
+#!/bin/sh
+if [ "$1" = "-p" ]; then
+  case "$*" in
+    *--dashboard-room-mcp*)
+      input=$(cat)
+      case "$*" in *notes-hook*) exit 6;; esac
+      case "$input" in *LEGACY_MEMORY_MARKER*) exit 7;; esac
+      case "$input" in
+        *"Build the room fixture"*)
+          case "$*" in *"--model sonnet"*) ;; *) exit 31;; esac
+          printf '%s\n' 'isolated implementation' > isolated.txt
+          echo '{"type":"result","result":"{\"outcome\":\"completed\",\"summary\":\"Worker created isolated file\",\"evidence\":\"isolated.txt\",\"question\":\"\"}"}';;
+        *"Verify the room fixture"*)
+          case "$*" in *"--model opus"*) ;; *) exit 32;; esac
+          thread=2a98d081-1234-41b9-8f54-3d5a85041042
+          echo '{"type":"system","subtype":"init","model":"claude-opus-5-6","session_id":"2a98d081-1234-41b9-8f54-3d5a85041042"}'
+          echo '{"type":"user","message":{"content":"QA assignment"}}' > "$CLAUDE_CONFIG_DIR/projects/fixture/$thread.jsonl"
+          echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/fixture/isolated.txt"}}]}}'
+          sleep 2
+          grep -q 'isolated implementation' isolated.txt || exit 8
+          echo '{"type":"result","result":"{\"outcome\":\"completed\",\"summary\":\"QA verified coding snapshot\",\"evidence\":\"isolated.txt matched\",\"question\":\"\"}"}';;
+        *) exit 9;;
+      esac
+      exit 0;;
+  esac
+  if [ "$PWD" = "$TMUX_TMPDIR/test project-review" ]; then
+    grep -q "Routine test" || exit 5
+    echo "DECISION_REQUIRED: Change scope?"
+    exit 0
+  fi
+  grep -q "Mock assignment" || exit 3
+  echo "Fixture output from project"
+  exit 0
+fi
+if [ "$1" = "--resume" ] && [ "$2" = "2a98d081-1234-41b9-8f54-3d5a85041042" ]; then
+  case "$PWD" in "$XDG_DATA_HOME"/agent-dashboard/rooms/1/worktrees/*) ;; *) exit 21;; esac
+  case "$*" in *--dashboard-room-mcp*) exit 22;; *--project-memory*) ;; *) exit 23;; esac
+  grep -q 'isolated implementation' isolated.txt || exit 23
+  python3 - "$@" <<'PYMEMORY' || exit 24
+import json, subprocess, sys
+cfg = json.loads(sys.argv[sys.argv.index("--mcp-config")+1])["mcpServers"]["dashboard"]
+requests = [{"method":"initialize","params":{}},{"method":"tools/list","params":{}},
+            {"method":"tools/call","params":{"name":"project_progress","arguments":{}}}]
+lines = subprocess.check_output([cfg["command"],*cfg["args"]],input="".join(json.dumps(dict(r,jsonrpc="2.0",id=i))+"\n" for i,r in enumerate(requests)),text=True)
+init, tools, progress = [json.loads(s)["result"] for s in lines.splitlines()]
+assert {t["name"] for t in tools["tools"]} == {"memory_write","memory_query","project_progress"}
+assert "QA verified coding snapshot" in init["instructions"]
+assert any(m["author"]=="coding:claude" for m in json.loads(progress["content"][0]["text"])["memory"])
+PYMEMORY
+  echo 'QA chat ready'
+  read -r question
+  echo "Reply to $question"
+  sleep 60
+  exit 0
+fi
+case "$*" in
+  *--dashboard-room-mcp*)
+    case "$*" in *"role research"*) ;; *) exit 18;; esac
+    case "$1" in
+      --session-id)
+        case "$*" in *--system-prompt-snapshot*) exit 14;; esac
+        printf '%s\n' '{"type":"user","message":{"content":"Synthetic transcript"}}' > "$CLAUDE_CONFIG_DIR/projects/fixture/$2.jsonl"
+        echo new >> "$TMUX_TMPDIR/claude-room-launch"
+        echo "Mock Claude Main new";;
+      --resume)
+        case "$*" in *"--system-prompt-snapshot off"*) ;; *) exit 15;; esac
+        test -f "$CLAUDE_CONFIG_DIR/projects/fixture/$2.jsonl" || exit 16
+        echo resume >> "$TMUX_TMPDIR/claude-room-launch"
+        echo "Mock Claude Main resumed";;
+      *) exit 17;;
+    esac
+    sleep 45
+    exit 0;;
+esac
+echo '{"pid":'$$',"sessionId":"other","status":"permission_prompt","name":"Test task"}' > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+echo "Mock Claude"
+exec python3 -c 'import os, tty
+tty.setraw(0)
+with open(os.path.join(os.environ["TMUX_TMPDIR"], "ime-input"), "ab", buffering=0) as data:
+    while chunk := os.read(0, 4096):
+        data.write(chunk)'
+MOCK
+cat > "$root/bin/codex" <<'MOCK'
+#!/bin/sh
+if [ "$1" = "exec" ]; then
+  prompt=$(cat)
+  case "$prompt" in
+    *"You are this project's Main handling"*)
+      final=
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" = "--output-last-message" ]; then final=$2; break; fi
+        shift
+      done
+      test -n "$final" || exit 10
+      case "$prompt" in
+        *"Worker created isolated file"*) printf '%s\n' '{"action":"follow_up","summary":"Main requested independent QA","follow_up":{"role":"qa","task":"Verify the room fixture","acceptance":"Check isolated.txt","risk":"routine"}}' > "$final";;
+        *"QA verified coding snapshot"*) printf '%s\n' '{"action":"close","summary":"Main reviewed the QA evidence"}' > "$final";;
+        *) exit 11;;
+      esac
+      exit 0;;
+    *"Scheduled Main Agent check"*)
+      case "$prompt" in *LEGACY_MEMORY_MARKER*) exit 12;; esac
+      echo '{"action":"done","summary":"Scheduled review completed"}'
+      exit 0;;
+    *"Fixture handoff"*) ;;
+    *) exit 4;;
+  esac
+  echo "Mock assignment"
+  exit 0
+fi
+case "$*" in
+  *--dashboard-room-mcp*)
+    printf '%s\n' "$@" > "$TMUX_TMPDIR/main-codex-args"
+    python3 - "$@" 2>"$TMUX_TMPDIR/main-fixture-errors" <<'PYTHON'
+import sys, json, subprocess, tomllib
+assert sys.argv[sys.argv.index("--model")+1]=="fixture-visible"
+assert sys.argv[sys.argv.index("--sandbox")+1]=="read-only"
+assert "--no-subagents" not in sys.argv
+cfg = tomllib.loads(next(x for x in sys.argv if x.startswith("mcp_servers.")))["mcp_servers"]["dashboard"]
+assert not any("notes-hook" in x or "LEGACY_MEMORY_MARKER" in x for x in sys.argv)
+requests=[
+ {"id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}},
+ {"method":"notifications/initialized"},
+ {"id":2,"method":"tools/list"},
+ {"id":3,"method":"tools/call","params":{"name":"project_status","arguments":{}}},
+ {"id":4,"method":"tools/call","params":{"name":"delegate","arguments":{"role":"coding","risk":"routine","task":"Explore the room fixture","acceptance":"Create isolated.txt"}}},
+ {"id":5,"method":"tools/call","params":{"name":"delegate","arguments":{"role":"coding","risk":"routine","task":"Build the room fixture","acceptance":"Create isolated.txt","user_authorization":{"turn":"fixture-approval","quote":"Build and test the room fixture","scope":"Build and test the room fixture"}}}},
+]
+lines = subprocess.check_output([cfg["command"],*cfg["args"]],input="".join(json.dumps(dict(r,jsonrpc="2.0"))+"\n" for r in requests),text=True)
+init,tools,status,explore,job=[json.loads(s)["result"] for s in lines.splitlines()]
+assert len(init["instructions"].encode()) < 3400
+assert "role research" in init["instructions"]
+guide = tomllib.loads(next(x for x in sys.argv if x.startswith("developer_instructions=")))["developer_instructions"]
+assert len(guide.encode()) < 1400 and init["instructions"].startswith(guide)
+assert "project_progress" in init["instructions"]
+assert len(tools["tools"])==7 and not status["isError"]
+board = json.loads(status["content"][0]["text"])
+assert board["project"]==1 and board["automation"]["mode"]=="chat"
+assert explore["isError"]
+assert json.loads(job["content"][0]["text"])["state"]=="queued"
+PYTHON
+    echo "Main fixture"
+    sleep 150
+    exit 0;;
+esac
+printf '%s\n' "$@" > "$TMUX_TMPDIR/codex-args"
+echo "Codex fixture"
+sleep 90
+MOCK
+chmod +x "$root/bin/"*
+run_check(){
+  src-tauri/target/debug/dashboard-smoke > "$root/log" 2>&1 &
+  app=$!
+  for _ in {1..148}; do
+    if [[ -e "$root/test project/$1" ]]; then
+      test "$(tmux -L claude-dashboard list-sessions -F '#{session_attached}' |grep -c '^1$')" = 3
+      return 0
+    fi
+    if [[ -s "$root/failure" ]]; then cat "$root/failure"; break; fi
+    sleep .25
+  done
+  cat "$root/log"
+  tmux -L claude-dashboard list-panes -a -F '#{session_attached} #{pane_current_command} #{pane_width} #{pane_height}'
+  if [[ -s "$root/main-fixture-errors" ]]; then cat "$root/main-fixture-errors"; fi
+  for pane in $(tmux -L claude-dashboard list-panes -a -F '#{pane_id}'); do
+    tmux -L claude-dashboard capture-pane -p -t "$pane" | tail -8
+  done
+  python3 - "$root/data/agent-dashboard" <<'PYTHON'
+from pathlib import Path
+import sqlite3, sys
+for path in Path(sys.argv[1]).glob("rooms/*/project.sqlite3"):
+    with sqlite3.connect(path) as db:
+        print(path.parent.name, db.execute("SELECT role,state,task,summary FROM work").fetchall())
+PYTHON
+  return 1
+}
+run_check smoke-ok
+if [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+  timeout 6 src-tauri/target/debug/dashboard-smoke
+  sleep .5
+  kill -0 "$app"
+  echo 'Repeat launch preserved the original dashboard process'
+fi
+python3 - "$root/ime-input" <<'PYTHON'
+from pathlib import Path
+import sys
+actual = Path(sys.argv[1]).read_text()
+expected = "我想要我想要a貼上"
+assert actual == expected, f"Terminal forwarded {actual!r}, expected {expected!r}"
+print("Terminal IME preedit, repeated commits, cancellation and paste passed")
+PYTHON
+test "$(git -C "$root/test project" branch --show-current)" = main
+test "$(git -C "$root/test project-review" branch --show-current)" = review
+test "$(git -C "$root/test project" log -1 --format=%s)" = "Smoke commit"
+test ! -e "$root/test project/isolated.txt"
+test "$(cat "$root/claude-room-launch")" = $'new\nresume\nresume\nnew\nresume'
+test "$(find "$root/data/agent-dashboard/rooms/1/worktrees" -name isolated.txt | wc -l)" -eq 2
+grep -Fq notes-hook "$root/codex-args"
+grep -Fxq fixture-visible "$root/codex-args"
+grep -Fq 'model_reasoning_effort="high"' "$root/codex-args"
+grep -Fq 'Fixture output from project' "$root/codex-args"
+grep -Fq 'Fixture handoff' "$root/codex-args"
+for note in MEMORY STATUS DECISIONS; do test -f "$root/test project/.agent-dashboard/$note.md"; done
+before=$(tmux -L claude-dashboard list-panes -a -F '#{pane_pid}' | sort)
+kill "$app"
+wait "$app" || true
+unset app
+sleep 1
+run_check restart-ok
+test "$before" = "$(tmux -L claude-dashboard list-panes -a -F '#{pane_pid}' | sort)"
+echo 'Desktop smoke and workspace restart passed'

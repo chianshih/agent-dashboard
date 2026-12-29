@@ -1,0 +1,15 @@
+{
+  "productName": "Agent Dashboard",
+  "identifier": "local.michael.dashboard",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{"title":"Agent Dashboard","width":1360,"height":820,"minWidth":720,"minHeight":460}],
+    "security": {"csp":"default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"}
+  },
+  "bundle": {"active":false,"icon":["icons/icon.png"]}
+}

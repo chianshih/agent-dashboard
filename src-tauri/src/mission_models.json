@@ -1,0 +1,20 @@
+{
+  "codex": {
+    "main": "gpt-6.3-astra",
+    "coding": "gpt-6.2-sol",
+    "research": "gpt-6.1-terra",
+    "simple": "gpt-6-luna",
+    "report": "gpt-6-luna",
+    "review": "gpt-6.3-astra",
+    "qa": "gpt-6.3-astra"
+  },
+  "claude": {
+    "main": "",
+    "coding": "sonnet",
+    "research": "haiku",
+    "simple": "haiku",
+    "report": "sonnet",
+    "review": "opus",
+    "qa": "opus"
+  }
+}
