@@ -26,9 +26,9 @@
 
 例如將整個 `Project/` 設為工作目錄，選 Folder mode，再把 Git 指向 `Project/code/`。Agent 仍可讀取旁邊的文件，Git 面板只列出 `code/` 的異動。這不會移除外層 Git 或清除暫存區。
 
-### Auto Commit
+### 產生提交訊息
 
-在 **Git → Changes** 暫存要提交的檔案，留空提交訊息，選 **Codex** 或 **Claude**，按 **Auto Commit**。Dashboard 會記住選擇，將暫存差異的預覽送給該模型產生訊息，並在本機提交所有暫存內容。篩選清單不會縮小提交範圍，也不會自動推送。
+在 **Git → Changes** 暫存檔案，留空訊息欄，選 **Codex** 或 **Claude**，按 **Generate message**。Dashboard 會記住選擇，將暫存差異的預覽送給模型，並把草稿填入訊息欄。確認或修改後，按 **Commit** 才會在本機提交全部暫存內容。
 
 ## 常用操作
 

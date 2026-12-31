@@ -464,7 +464,7 @@ fn main() {
             git::git_show,
             git::git_stage,
             git::git_commit,
-            git::auto_commit::git_auto_commit,
+            git::message::git_generate_message,
             overview::overview,
             history::session_titles,
             history::last_request,

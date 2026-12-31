@@ -1,4 +1,4 @@
-pub mod auto_commit;
+pub mod message;
 use super::error;
 use serde::Serialize;
 use std::{

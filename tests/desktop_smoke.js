@@ -201,15 +201,22 @@ async function test() {
   q(".fileName").click();
   await until(() => q(".patch pre")?.textContent.includes("+updated"));
   if (!q(".patch .added")?.dataset.new) throw Error("Missing line numbers");
-  if (!q(".autoCommit button").disabled) throw Error("Auto Commit enabled without staged files");
+  if (!q(".commitDraft button").disabled) throw Error("Message generation enabled without staged files");
   for (const provider of ["codex", "claude"]) {
     const title = provider === "codex" ? "Add Codex fixture" : "Add Claude fixture";
     q('[aria-label="Stage z-' + provider + '"]').click();
-    await until(() => q('[aria-label="Unstage z-' + provider + '"]') && !q(".autoCommit button").disabled);
-    choose(q(".autoCommit select"), provider);
+    await until(() => q('[aria-label="Unstage z-' + provider + '"]') && !q(".commitDraft button").disabled);
+    choose(q(".commitDraft select"), provider);
     await until(() => localStorage.getItem("gitCommitProvider") === provider);
-    q(".autoCommit button").click();
-    await until(() => q(".gitPanel [role=status]")?.textContent.includes(title));
+    q(".commitDraft button").click();
+    const field = q(".commitBox textarea");
+    await until(() => field.value === title && !field.disabled && document.activeElement === field);
+    if (!q('[aria-label="Unstage z-' + provider + '"]') || !q(".commitDraft button").disabled)
+      throw Error("Generation changed staging or allowed overwriting the draft");
+    setText(field, title + " edited");
+    await until(() => !q(".commitBox .primary").disabled);
+    q(".commitBox .primary").click();
+    await until(() => q(".gitPanel [role=status]")?.textContent.includes("Committed"));
     await until(() => !q('[aria-label="Unstage z-' + provider + '"]'));
   }
   q(".fileRow .stageButton").click();

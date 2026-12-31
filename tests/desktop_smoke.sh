@@ -125,7 +125,10 @@ case "$*" in
     sleep 45
     exit 0;;
 esac
-echo '{"pid":'$$',"sessionId":"other","status":"permission_prompt","name":"Test task"}' > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+# Overview follows the live session ID once the mock's title is polled.
+session=other
+if [ "$1" = "--resume" ]; then session=$2; fi
+printf '{"pid":%s,"sessionId":"%s","status":"permission_prompt","name":"Test task"}\n' "$$" "$session" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
 echo "Mock Claude"
 exec python3 -c 'import os, tty
 tty.setraw(0)
@@ -249,7 +252,7 @@ print("Terminal IME preedit, repeated commits, cancellation and paste passed")
 PYTHON
 test "$(git -C "$root/test project" branch --show-current)" = main
 test "$(git -C "$root/test project-review" branch --show-current)" = review
-test "$(git -C "$root/test project" log -3 --format=%s)" = $'Smoke commit\nAdd Claude fixture\nAdd Codex fixture'
+test "$(git -C "$root/test project" log -3 --format=%s)" = $'Smoke commit\nAdd Claude fixture edited\nAdd Codex fixture edited'
 test ! -e "$root/test project/isolated.txt"
 test "$(cat "$root/claude-room-launch")" = $'new\nresume\nresume\nnew\nresume'
 test "$(find "$root/data/agent-dashboard/rooms/1/worktrees" -name isolated.txt | wc -l)" -eq 2

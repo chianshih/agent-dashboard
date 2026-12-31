@@ -10,12 +10,6 @@ pub struct Request {
     expected: Vec<String>,
 }
 
-#[derive(Serialize)]
-pub struct Receipt {
-    hash: String,
-    subject: String,
-}
-
 fn generate(provider: Provider, prompt: &str, cwd: &Path) -> Result<String, String> {
     let profile = Profile {
         provider,
@@ -72,7 +66,7 @@ fn generate(provider: Provider, prompt: &str, cwd: &Path) -> Result<String, Stri
     let out = out.map_err(error)?;
     match out.status.code() {
         Some(0) => {}
-        Some(124) => return Err("Auto Commit timed out. No commit made.".into()),
+        Some(124) => return Err("Commit message generation timed out.".into()),
         Some(127) => return Err("Selected CLI not found. Check your installation and PATH.".into()),
         _ => {
             return Err(format!(
@@ -88,7 +82,7 @@ fn generate(provider: Provider, prompt: &str, cwd: &Path) -> Result<String, Stri
 }
 
 fn subject(output: &str) -> Result<String, String> {
-    let invalid = "Expected a single commit subject from the CLI. No commit made.";
+    let invalid = "Expected a single commit subject from the CLI.";
     let output = output.trim();
     let json = output
         .strip_prefix("```json")
@@ -103,11 +97,11 @@ fn subject(output: &str) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
-fn auto_commit(
+fn draft_message(
     dir: &Path,
     request: &Request,
     draft: impl FnOnce(&str) -> Result<String, String>,
-) -> Result<Receipt, String> {
+) -> Result<String, String> {
     let check = || -> Result<(String, String), String> {
         require_root(dir)?;
         check_staged(dir, &request.expected)?;
@@ -152,14 +146,13 @@ fn auto_commit(
     if check()? != snapshot {
         return Err("Staged content changed during generation. Review it before retrying.".into());
     }
-    let hash = commit_checked(dir, &subject)?;
-    Ok(Receipt { hash, subject })
+    Ok(subject)
 }
 
 #[tauri::command]
-pub async fn git_auto_commit(path: PathBuf, request: Request) -> Result<Receipt, String> {
+pub async fn git_generate_message(path: PathBuf, request: Request) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        auto_commit(&path, &request, |prompt| {
+        draft_message(&path, &request, |prompt| {
             let dir =
                 std::env::temp_dir().join(format!("dashboard-subject-{}", uuid::Uuid::new_v4()));
             fs::DirBuilder::new()
@@ -176,7 +169,7 @@ pub async fn git_auto_commit(path: PathBuf, request: Request) -> Result<Receipt,
 }
 
 #[test]
-fn generated_commits_use_only_the_original_index() {
+fn drafts_leave_head_and_staged_changes_untouched() {
     let dir = std::env::temp_dir().join(format!("dashboard-git-auto-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir).unwrap();
     git(&dir, &["init", "-b", "main"]).unwrap();
@@ -202,36 +195,44 @@ fn generated_commits_use_only_the_original_index() {
         subject(&format!("```json\n{result}\n```")).unwrap(),
         "Add test input"
     );
-    assert!(auto_commit(&dir, &req, |_| panic!()).is_err());
+    assert!(draft_message(&dir, &req, |_| panic!()).is_err());
     put("staged content");
     fs::write(dir.join("a"), "private unstaged content").unwrap();
     fs::write(dir.join("untracked"), "not in prompt").unwrap();
-    let first = auto_commit(&dir, &req, |prompt| {
+    let first = draft_message(&dir, &req, |prompt| {
         assert!(prompt.contains("+staged content"));
         assert!(!prompt.contains("private") && !prompt.contains("not in prompt"));
         Ok(result.into())
     })
     .unwrap();
+    assert_eq!(first, "Add test input");
+    assert!(git(&dir, &["rev-parse", "--verify", "HEAD"]).is_err());
+    assert_eq!(git(&dir, &["show", ":a"]).unwrap(), "staged content");
+    let edited = format!("{first} for review");
+    let hash = commit(&dir, &edited, &req.expected).unwrap();
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        edited
+    );
     assert_eq!(git(&dir, &["show", "HEAD:a"]).unwrap(), "staged content");
-    assert_eq!(first.subject, "Add test input");
     put("update");
-    assert!(auto_commit(&dir, &req, |_| panic!()).is_err());
-    req.head = first.hash.clone();
-    assert!(auto_commit(&dir, &req, |_| Ok("CLI error".into())).is_err());
-    assert!(auto_commit(&dir, &req, |_| Ok(r#"{"subject":"oops\ninvalid"}"#.into())).is_err());
-    assert!(auto_commit(&dir, &req, |_| {
+    assert!(draft_message(&dir, &req, |_| panic!()).is_err());
+    req.head = hash.clone();
+    assert!(draft_message(&dir, &req, |_| Ok("CLI error".into())).is_err());
+    assert!(draft_message(&dir, &req, |_| Ok(r#"{"subject":"oops\ninvalid"}"#.into())).is_err());
+    assert!(draft_message(&dir, &req, |_| {
         put("changed mid-flight");
         Ok(result.into())
     })
     .is_err());
-    assert!(auto_commit(&dir, &req, |_| {
+    assert!(draft_message(&dir, &req, |_| {
         git(&dir, &["switch", "-c", "other"]).unwrap();
         Ok(result.into())
     })
     .is_err());
     assert_eq!(
         git(&dir, &["rev-parse", "--short", "HEAD"]).unwrap().trim(),
-        first.hash
+        hash
     );
     assert_eq!(git(&dir, &["show", ":a"]).unwrap(), "changed mid-flight");
     fs::remove_dir_all(dir).unwrap();

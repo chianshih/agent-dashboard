@@ -117,12 +117,20 @@ export function GitPanel({
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [view, setView] = useState<View>("changes");
+  const messageBox = useRef<HTMLTextAreaElement>(null);
   const [message, setMessage] = useState("");
+  const focusDraft = useRef(false);
+  useEffect(() => {
+    if (!pending && focusDraft.current) {
+      focusDraft.current = false;
+      messageBox.current?.focus();
+    }
+  }, [pending, message]);
   const [provider, setProvider] = useState<Profile["provider"]>(() => {
     const saved = localStorage.getItem("gitCommitProvider");
     return saved === "claude" || saved === "codex" ? saved : load().main.provider;
   });
-  const confirmAuto = useRef<HTMLDialogElement>(null);
+  const confirmDraft = useRef<HTMLDialogElement>(null);
   const [filter, setFilter] = useState("");
   const [all, setAll] = useState(false);
   const [confirm, setConfirm] = useState<Item[]>();
@@ -258,14 +266,14 @@ export function GitPanel({
     if (work !== " ")
       working.push({ file, staged: false, code: work, counts: f.unstaged, size: f.size });
   }
-  const autoRisk = staged.find(item => concern({...item, code: "A"}));
+  const draftRisk = staged.find(item => concern({...item, code: "A"}));
   const providerName = provider === "claude" ? "Claude" : "Codex";
-  const autoDisabled = pending || !staged.length || !!conflicts.length || !!message.trim();
-  function autoCommit() {
-    if (!repo || autoDisabled) return;
-    confirmAuto.current?.close();
-    return run(`Writing a message with ${providerName} and committing ${count(staged.length)}`, async () => {
-      const result = await invoke<{hash: string; subject: string}>("git_auto_commit", {
+  const draftDisabled = pending || !staged.length || !!conflicts.length || !!message.trim();
+  function generateMessage() {
+    if (!repo || draftDisabled) return;
+    confirmDraft.current?.close();
+    return run(`Drafting a commit message with ${providerName}`, async () => {
+      const draft = await invoke<string>("git_generate_message", {
         path: repo.root,
         request: {
           provider,
@@ -274,8 +282,9 @@ export function GitPanel({
           expected: staged.map(item => item.file),
         },
       });
-      select();
-      return `Committed ${result.hash} to ${repo.branch} · ${result.subject}`;
+      focusDraft.current = true;
+      setMessage(draft);
+      return "";
     });
   }
   const target = repo?.root + "-" + branch.replaceAll("/", "-");
@@ -572,6 +581,7 @@ export function GitPanel({
                   }}
                 >
                   <textarea
+                    ref={messageBox}
                     aria-label="Commit message"
                     rows={2}
                     placeholder={
@@ -599,14 +609,14 @@ export function GitPanel({
                         (staged.length === 1 ? " file" : " files")}
                   </button>
                 </form>
-                <div className="autoCommit">
-                  <small id="autoCommitHint">
-                    {message.trim() ? "Clear the manual message to use Auto Commit." :
-                      !staged.length ? "Stage files to enable Auto Commit." :
+                <div className="commitDraft">
+                  <small id="commitDraftHint">
+                    {message.trim() ? "Edit the message above, then click Commit when ready." :
+                      !staged.length ? "Stage files to generate a commit message." :
                       conflicts.length ? "Resolve conflicts before committing." :
-                      `Sends a staged diff preview to ${providerName}. Commits ${count(staged.length)} locally without pushing.`}
+                      `Sends a staged diff preview to ${providerName} to draft an editable message.`}
                   </small>
-                  <select aria-label="Auto Commit provider" value={provider} disabled={pending}
+                  <select aria-label="Commit message provider" value={provider} disabled={pending}
                     onChange={e => {
                       const choice = e.target.value === "claude" ? "claude" : "codex";
                       setProvider(choice);
@@ -615,19 +625,19 @@ export function GitPanel({
                     <option value="codex">Codex · Luna</option>
                     <option value="claude">Claude · Haiku</option>
                   </select>
-                  <button type="button" className="primary" disabled={autoDisabled || !!confirm}
-                    aria-describedby="autoCommitHint" onClick={() => {
-                      if (autoRisk || staged.length > 50) confirmAuto.current?.showModal();
-                      else void autoCommit();
-                    }}>Auto Commit</button>
+                  <button type="button" className="primary" disabled={draftDisabled || !!confirm}
+                    aria-describedby="commitDraftHint" onClick={() => {
+                      if (draftRisk || staged.length > 50) confirmDraft.current?.showModal();
+                      else void generateMessage();
+                    }}>Generate message</button>
                 </div>
-                <dialog ref={confirmAuto} aria-label="Review Auto Commit" className="autoConfirm">
-                  <h2>Commit {count(staged.length)} to {repo.branch}?</h2>
-                  {autoRisk && <p role="alert">{autoRisk.file} may be private or very large.</p>}
-                  <p>{providerName} will receive a preview of the staged diff. All staged files will be committed locally, including files hidden by the filter.</p>
+                <dialog ref={confirmDraft} aria-label="Review staged diff sharing" className="draftConfirm">
+                  <h2>Generate a message for {count(staged.length)}?</h2>
+                  {draftRisk && <p role="alert">{draftRisk.file} may be private or very large.</p>}
+                  <p>{providerName} will receive a preview of the staged diff, including files hidden by the filter. You can edit the message before committing.</p>
                   <div className="row">
-                    <button onClick={() => confirmAuto.current?.close()}>Cancel</button>
-                    <button disabled={autoDisabled} onClick={autoCommit}>Send and commit</button>
+                    <button onClick={() => confirmDraft.current?.close()}>Cancel</button>
+                    <button disabled={draftDisabled} onClick={generateMessage}>Generate message</button>
                   </div>
                 </dialog>
               </>

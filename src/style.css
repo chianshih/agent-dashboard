@@ -1714,20 +1714,20 @@ dialog.tabMenu {
   .missionEditor p { margin: 6px 0; }
 }
 
-.gitPanel[open]:has(.autoCommit) {
+.gitPanel[open]:has(.commitDraft) {
   display: flex;
   flex-direction: column;
 }
-.gitPanel:has(.autoCommit) > :not(.gitReview) { flex-shrink: 0; }
-.gitPanel:has(.autoCommit) .gitReview { min-height: 150px; }
+.gitPanel:has(.commitDraft) > :not(.gitReview) { flex-shrink: 0; }
+.gitPanel:has(.commitDraft) .gitReview { min-height: 150px; }
 .gitPanel > p { margin: 8px 0; }
-.gitPanel .autoCommit {
+.gitPanel .commitDraft {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 10px;
 }
-.autoCommit small { color: var(--muted); flex: 1; }
-.gitPanel .autoCommit select { width: auto; font: inherit; }
-.gitPanel .autoConfirm { width: min(470px, 90vw); }
-.gitPanel .autoConfirm .row { gap: 10px; }
+.commitDraft small { color: var(--muted); flex: 1; }
+.gitPanel .commitDraft select { width: auto; font: inherit; }
+.gitPanel .draftConfirm { width: min(470px, 90vw); }
+.gitPanel .draftConfirm .row { gap: 10px; }
