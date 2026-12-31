@@ -314,7 +314,7 @@ function Pane({
         agent,
         roomProject,
         workerProject,
-        memory: load().memory,
+
       },
       output,
     });
@@ -607,7 +607,7 @@ function App() {
     };
   }, []);
   const [overview, setOverview] = useState(false);
-  const [reviewRequest, requestReview] = useState<{ project: number }>();
+  const [reviewRequest, requestReview] = useState<{ project: number;memory?:boolean }>();
   // Sessions that finished or failed while the user was looking elsewhere.
   const [unseen, setUnseen] = useState<Record<string, number>>(() =>
     saved("unseen", {}),
@@ -1654,7 +1654,7 @@ function App() {
             </kbd>
           </button>
           <Desk board={board} ready={initialized&&workersReady} folders={folders} workers={workers} sessions={summaries}
-            project={project=>requestReview({project})} mission={selectWorker}
+            project={(project,memory)=>requestReview({project,memory})} mission={selectWorker}
             session={key=>{const w=workspace.find(w=>w.session===key); if(w)open(w.path,key,w.name)}}
             folder={dir=>open(dir)}/>
           <Management onBoard={setBoard}

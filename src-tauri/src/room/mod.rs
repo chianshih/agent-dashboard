@@ -1,4 +1,5 @@
 mod activity;
+pub(crate) mod memory;
 mod authorization;
 pub mod chat;
 mod db;
@@ -89,6 +90,10 @@ fn field<'a>(v: &'a Value, field: &str) -> &'a str {
 
 impl Room {
     fn open(root: &Path, id: u64, create: Option<&Profile>) -> Result<Self> {
+        Self::open_mode(root, id, create, false)
+    }
+
+    fn open_mode(root:&Path,id:u64,create:Option<&Profile>, memory_only:bool)->Result<Self>{
         let Registered {
             path,
             profile,
@@ -96,7 +101,7 @@ impl Room {
             ..
         } = Store(root.into()).room_project(id)?;
         let data = root.join("rooms").join(id.to_string());
-        if create.is_some() {
+        if create.is_some() || memory_only {
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
@@ -106,29 +111,20 @@ impl Room {
             return Err("Main has not been set up".into());
         }
         let db = Db::open(&data.join("project.sqlite3"))?;
-        if let Some(main) = create {
-            main.flags(true)?;
+        if create.is_some() || memory_only {
+            if let Some(main) = create { main.flags(true)?; }
             db.exec("PRAGMA journal_mode=WAL")?;
             db.exec(include_str!("schema.sql"))?;
-            // Import only memory, atomically with the new identity. Never replay a
-            // previous room's grants, assignments or conversation on subsequent setup.
             db.transaction(|| {
-                let inserted = db.change(
-                    "INSERT OR IGNORE INTO room(id,session,mcp_token,main_profile) VALUES(1,?,?,?)",
-                    &[
-                        &Uuid::new_v4().to_string(),
-                        &Uuid::new_v4().to_string(),
-                        &serde_json::to_string(main).map_err(error)?,
-                    ],
-                )?;
-                if let Some(source) = memory_source.filter(|_| inserted == 1) {
-                    let old = root.join("rooms").join(source.to_string()).join("project.sqlite3");
-                    if !old.is_file() {
-                        return Err("Previous project memory database is missing".into());
+                memory::restore(&db, root, memory_source)?;
+                if let Some(main)=create {
+                    let inserted=db.change(
+                        "INSERT OR IGNORE INTO room(id,session,mcp_token,main_profile) VALUES(1,?,?,?)",
+                        &[&Uuid::new_v4().to_string(), &Uuid::new_v4().to_string(), &serde_json::to_string(main).map_err(error)?],
+                    )?;
+                    if inserted==1 {
+                        db.exec("INSERT OR IGNORE INTO room_automation(id,mode) VALUES(1,'chat')")?;
                     }
-                    db.query("ATTACH DATABASE ? AS previous", &[old.to_str().ok_or("Invalid memory path")?])?;
-                    db.exec("INSERT INTO main.memory(id,kind,title,body,evidence,status,author,run,created)
-                             SELECT id,kind,title,body,evidence,status,author,run,created FROM previous.memory")?;
                 }
                 Ok(())
             })?;
@@ -137,7 +133,7 @@ impl Room {
             db.transaction(|| {
                 db.exec(include_str!("schema.sql"))?;
                 // A concurrent room feed can see the database file before setup inserts its room.
-                db.one("SELECT id FROM room WHERE id=1", &[])?;
+                if !memory_only { db.one("SELECT id FROM room WHERE id=1", &[])?; }
                 db.exec(
                     "INSERT OR IGNORE INTO room_automation(id,mode)
                     SELECT 1, CASE
@@ -189,7 +185,10 @@ impl Room {
                 db.exec("PRAGMA user_version=5")
             })?;
         }
-        Ok(Self {
+        if db.one("PRAGMA user_version",&[])?["user_version"]==5 {
+            db.transaction(||memory::migrate(&db))?;
+        }
+        let room=Self {
             id,
             root: root.into(),
             data,
@@ -204,7 +203,9 @@ impl Room {
             test_grace: None,
             #[cfg(test)]
             test_chats: Vec::new(),
-        })
+        };
+        if create.is_some() || memory_only { room.sync_memory(); }
+        Ok(room)
     }
 
     fn settings(&self) -> Result<Value> {
@@ -585,49 +586,6 @@ impl Room {
         }))
     }
 
-    fn memory_query(&self, args: &Value) -> Result<Value> {
-        if !args["id"].is_null() {
-            let id = args["id"]
-                .as_u64()
-                .filter(|n| *n > 0)
-                .ok_or("Invalid memory ID")?;
-            return self
-                .db
-                .one("SELECT * FROM memory WHERE id=?", &[&id.to_string()]);
-        }
-        let query = value(args, "query", 160)?;
-        let kind = optional(args, "kind", 20)?;
-        let status = optional(args, "status", 20)?;
-        let limit = args["limit"].as_u64().unwrap_or(5).clamp(1, 10);
-        Ok(json!(self.db.query(
-            "SELECT id,kind,title,substr(body,1,240) AS excerpt,status,author,run,created FROM memory
-             WHERE (instr(lower(title),lower(?1))>0 OR instr(lower(body),lower(?1))>0)
-             AND (?2='' OR kind=?2) AND ((?3='' AND status<>'rejected') OR status=?3) ORDER BY id DESC LIMIT ?4",
-            &[&query, &kind, &status, &limit.to_string()],
-        )?))
-    }
-
-    fn memory_write(&self, args: &Value, author: &str, run: &str) -> Result<Value> {
-        let kind = value(args, "kind", 12)?;
-        if !matches!(
-            kind.as_str(),
-            "finding" | "progress" | "decision" | "verification"
-        ) {
-            return Err("Choose kind finding, progress, decision or verification".into());
-        }
-        let title = value(args, "title", 120)?;
-        let body = value(args, "body", 2048)?;
-        let evidence = value(args, "evidence", 1024)?;
-        self.db.change(
-            "INSERT INTO memory(kind,title,body,evidence,status,author,run) VALUES(?,?,?,?,'proposed',?,?)",
-            &[&kind,&title,&body,&evidence,author,run],
-        )?;
-        self.db.one(
-            "SELECT * FROM memory WHERE id=?",
-            &[&self.db.inserted_id().to_string()],
-        )
-    }
-
     fn recorded_model(&self, id: &str) -> Option<String> {
         use std::io::{BufRead, BufReader, Read};
         let file = File::open(self.data.join(format!("{id}.log"))).ok()?;
@@ -842,9 +800,12 @@ impl Room {
                     self.db.change("UPDATE work SET answer=? WHERE id=?", &[&answer,&id])?;
                     let job = self.work(&id)?;
                     let title = field(&job,"task").chars().take(120).collect::<String>();
-                    self.db.change("INSERT INTO memory(kind,title,body,evidence,status,author,run) VALUES('decision',?,?,?,'verified','human',?)", &[&title,&answer,"Recorded in Dashboard",&id])?;
+                    if !memory::secret(&title) && !memory::secret(&answer) {
+                        self.db.change("INSERT INTO memory(kind,title,body,evidence,status,author,run,updated,verified_by) VALUES('decision',?,?,?,'verified','human',?,unixepoch(),'human')", &[&title,&answer,"Recorded in Dashboard",&id])?;
+                    }
                     Ok(())
                 })?;
+                self.sync_memory();
             }
             "archive" | "restore" => {
                 let id = value(input, "id", 36)?;
@@ -853,23 +814,9 @@ impl Room {
                     return Err("Only finished missions can be archived".into());
                 }
             }
-            "verify" | "reject_memory" => {
-                let id = input["id"]
-                    .as_u64()
-                    .filter(|id| *id > 0)
-                    .ok_or("Invalid memory ID")?;
-                let state = if action == "verify" {
-                    "verified"
-                } else {
-                    "rejected"
-                };
-                if self.db.change(
-                    "UPDATE memory SET status=? WHERE id=? AND status='proposed'",
-                    &[state, &id.to_string()],
-                )? != 1
-                {
-                    return Err("Memory is no longer proposed".into());
-                }
+            "verify" | "reject_memory" | "retire" => {
+                self.review_memory(action,input)?;
+                if !exists(&self.root,self.id){return Ok(json!({}));}
             }
             "memory" => return self.memory_query(input),
             _ => return Err("Unknown project room action".into()),
@@ -921,6 +868,13 @@ pub async fn project_room(project: u64, action: String, args: Value) -> Result<V
             let room = Room::open(&root, project, Some(&main))?;
             return room.refresh();
         }
+        if matches!(action.as_str(),"memory"|"progress"|"verify"|"reject_memory"|"retire"|"memory_list"|"memory_sync") {
+            let room=if has_db(&root,project){Room::open(&root,project,None)?}else{Room::open_mode(&root,project,None,true)?};
+            if action=="memory_list"{return room.memory_list(&args)}
+            if action=="memory_sync"{room.sync_memory();return Ok(json!({}))}
+            return room.ui(&action,&args)
+        }
+        if !exists(&root,project){return Err("Main has not been set up".into());}
         Room::open(&root, project, None)?.ui(&action, &args)
     })
     .await
@@ -979,7 +933,14 @@ pub async fn project_workers() -> Result<Value> {
     }).await.map_err(error)?
 }
 
-pub fn exists(root: &Path, project: u64) -> bool {
+pub fn exists(root:&Path,project:u64)->bool{
+    has_db(root, project) && Db::open(&root.join(format!("rooms/{project}/project.sqlite3")))
+        .and_then(|db|db.one("SELECT id FROM room WHERE id=1",&[])).is_ok()
+}
+pub fn enable_memory(root:&Path,project:u64)->Result<()>{
+    Room::open_mode(root,project,None,true).map(|_|())
+}
+pub fn has_db(root: &Path, project: u64) -> bool {
     root.join("rooms")
         .join(project.to_string())
         .join("project.sqlite3")
@@ -987,7 +948,7 @@ pub fn exists(root: &Path, project: u64) -> bool {
 }
 
 pub fn inactive_main(root: &Path, project: u64) -> Result<Option<String>> {
-    if !exists(root, project) {
+    if !has_db(root, project) {
         return Ok(None);
     }
     let db = Db::open(
@@ -1024,7 +985,7 @@ mod tests;
 pub fn inbox(root: &Path, projects: &[u64]) -> Result<Vec<Value>> {
     let mut items = Vec::new();
     for &project in projects {
-        if !exists(root, project) {
+        if !has_db(root, project) {
             continue;
         }
         let db = Db::open(
@@ -1033,6 +994,8 @@ pub fn inbox(root: &Path, projects: &[u64]) -> Result<Vec<Value>> {
                 .join(project.to_string())
                 .join("project.sqlite3"),
         )?;
+        let waiting=db.one("SELECT count(*) AS n FROM memory WHERE status='proposed'",&[])?["n"].as_u64().unwrap_or(0);
+        if waiting>0 {items.push(json!({"id":format!("memory-{project}"),"project":project,"state":"memory","task":format!("{waiting} memories awaiting review")}));}
         for mut row in db.query("SELECT id,role,state,substr(task,1,200) AS task FROM work WHERE state IN ('approval','decision') ORDER BY rowid DESC",&[])? {
             row["project"] = json!(project);
             items.push(row);

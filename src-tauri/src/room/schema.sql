@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS memory (
     status TEXT NOT NULL,
     author TEXT NOT NULL,
     run TEXT NOT NULL,
+    supersedes INTEGER,
+    updated INTEGER NOT NULL DEFAULT (unixepoch()),
+    verified_by TEXT NOT NULL DEFAULT '',
     created INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE TABLE IF NOT EXISTS work (
@@ -85,3 +88,5 @@ CREATE TABLE IF NOT EXISTS room_workspace (
     mode TEXT NOT NULL CHECK(mode IN ('git','folder')),
     git_dir TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS memory_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);

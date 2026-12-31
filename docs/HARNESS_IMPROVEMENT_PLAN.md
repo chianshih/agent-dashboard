@@ -16,8 +16,8 @@
 | 2 | 成果可用：套用回專案、worktree 清理、派工前檢查 | **完成**，已 commit（`5413e2b`）。兩輪 Opus review 加一輪小修正；只用 mock CLI 與 scratch repo 驗證 |
 | 3A | P1 效率、狀態 hook、桌面通知、英文用語整理 | 已完成（`4b7477b`），驗證見 §0.1 |
 | 3B | P2 成果審查與檔案工作區 | 已完成，驗證見 §0.1 |
-| 4 | Memory 收斂成 SQLite 單一來源 | 下一個階段，未開始 |
-| 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 未開始；有一題待使用者決定 |
+| 4 | Memory 收斂成 SQLite 單一來源 | 已實作，驗證見 §0.3 |
+| 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 決策完成，接續實作 |
 | 6 | 工程面：CI、CLI 相容性檢查、成功率指標、價格表、AGENTS.md | 未開始 |
 
 ### 0.1 P1 與 P2 整合（2026-12-31）
@@ -62,6 +62,10 @@ P 編號代表使用者功能，Step 代表 Harness 工程階段。先完成 Ste
 3. 依 §0、§0.2 的進度繼續。Step 4 的決策已確認，見 §3.1。
 
 ---
+
+### 0.3 Step 4（2026-12-31）
+
+SQLite v6 支援未設定 Main 的專案、舊筆記備份與一次性匯入、唯讀匯出、搜尋及批次審核。只有成功且經 Main 結案的同一 run 提案會自動標示 main-review。一般對話不再寫入 Markdown。Rust 88 通過、6 略過，mock room 與桌面 smoke（含切頁、重啟及兩位小數費用）通過。匯入以日期、標題和項目符號分段，敏感字串檢查屬啟發式，無法保證辨識所有機密。
 
 ## 1. 背景與證據
 
@@ -167,7 +171,6 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 
 ### 3.3 待使用者決定
 
-1. **（第 5 階段開始前必問）Claude coding worker 的權限模式**。現況是 `claude -p` 不帶 `--permission-mode`，能不能寫檔和跑指令取決於每個人的全域設定。選項見 §5.5.3。
 2. **（第 2 階段未做，仍待確認）是否做「每個專案的 setup 指令」**：建立 worktree 後自動跑使用者設定的指令（例如 `npm ci`）。這會讓 Dashboard 自動執行指令，屬於行為擴張。
 4. **（第 3 階段，建議確認）次要 UI 項目的範圍**：輪詢改事件、首次使用檢查清單、拆分 `main.tsx`。使用者同意的排序只明列「Hook 狀態偵測和桌面通知」，這三項來自同一份檢討但沒有被單獨確認。
 5. **（第 3 / 6 階段）新增依賴**：桌面通知若用 `tauri-plugin-notification`、前端單元測試若用 `vitest`，都是新依賴。§5.3 與 §5.6 有不加依賴的替代方案。
@@ -539,6 +542,8 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 
 ### 5.5 第 5 階段：權限與安全
 
+2026-12-31 使用者確認兩項決策。Claude worker 沿用 CLI 設定。授權文字無法核實時，一律等待 Dashboard 人工核准，包含未信任 hook 的 Codex。
+
 #### 5.5.1 Main 的工具限制改成白名單
 
 **問題**（已驗證）：`room/authorization.rs` 的 `main_restrictions` 對 Claude 用 `--disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit,Agent,Task`。
@@ -566,18 +571,18 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 - 需要驗證 `UserPromptSubmit` 的 payload 欄位與 additional context 的行為（未驗證）。
 - 受影響的測試：`room::tests::mcp_scope_memory_and_handoffs`、`chat_chain_blocks_replay_but_accepts_a_fresh_go_ahead_after_completion` 等。
 
-#### 5.5.3 Claude worker 的權限模式（**待使用者決定，開始前必問**）
+#### 5.5.3 Claude worker 的權限模式（已選 D）
 
 **問題**（已驗證程式碼，未驗證實際行為）：runner 對 Claude worker 只在唯讀角色加 `--permission-mode plan`；coding / qa / report 沒有指定權限模式。`-p` 模式下不能互動核准，所以能否 Edit 和 Bash 取決於每位使用者的全域設定。而且不像 Codex 有 `workspace-write` sandbox。`docs/DEVELOPMENT.md` 記載 live-provider 的派工尚未驗證。
 
-**要問的選項**
+**已討論的選項**
 
 - A：`--permission-mode acceptEdits` 加上 Bash 白名單（常見的 build / test 指令）。最保守，可能擋到正常指令。
 - B：使用 CLI 的自動核准模式（若該帳號可用）。
 - C：只在 worktree 模式放寬到不詢問，Folder 模式維持保守。
 - D：維持現狀，沿用使用者的全域設定，但在文件與相容性檢查中說明。
 
-問之前先做一次實測，確認現狀下 worker 在使用者環境裡實際會發生什麼，把結果一起給使用者。
+2026-12-31 使用者選 D。Claude Code 2.1.358 在隔離 HOME、假端點的測試中拒絕 Write，實際權限依個人設定。
 
 ---
 

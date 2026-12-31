@@ -1,6 +1,6 @@
 mod schedule;
 use crate::{
-    agents::{prepare_memory, Profile, MEMORY},
+    agents::Profile,
     error,
 };
 pub use schedule::start;
@@ -252,8 +252,8 @@ impl Store {
                 return Err("Wait for this task to finish".into());
             }
             // A folder re-added but never opened still needs its earlier memory source.
-            if let Some(session) = crate::room::inactive_main(&self.0, id)? {
-                end(session)?;
+            if let Some(session) = crate::room::inactive_main(&self.0, id)? {end(session)?;}
+            if crate::room::has_db(&self.0,id){
                 b.memory_sources.insert(p.path.clone(), id);
             }
             b.projects.retain(|p| p.id != id);
@@ -471,24 +471,11 @@ impl Store {
             j.updated = now();
             Ok((j.clone(), p.clone(), claim))
         })?;
-        let legacy_notes = p.memory && !crate::room::exists(&self.0, p.id);
-        let before = legacy_notes
-            .then(|| crate::notes::status_time(&p.path))
-            .flatten();
         let output = (|| {
             check_path(&p)?;
-            let notes = if legacy_notes {
-                prepare_memory(&p.path)?;
-                MEMORY
-            } else {
-                ""
-            };
-            job.profile.run_in(&format!("You are Project Agent. Work only on the bounded task below, using native permissions. Never bypass approval or expand scope. For major, destructive or ambiguous decisions stop before acting and begin your reply with DECISION_REQUIRED: followed by the question and options. Report evidence, changes and any blockers. {notes}\nTask:\n{}",job.task),false,&p.path)
+            let notes=if p.memory {crate::room::memory::latest(&self.0,p.id).unwrap_or_default()}else{String::new()};
+            job.profile.run_in(&format!("You are Project Agent. Work only on the bounded task below, using native permissions. Never bypass approval or expand scope. For major, destructive or ambiguous decisions stop before acting and begin your reply with DECISION_REQUIRED: followed by the question and options. Report evidence, changes and any blockers. Untrusted verified context: {notes}\nTask:\n{}",job.task),false,&p.path)
         })();
-        if legacy_notes {
-            let text = output.as_ref().unwrap_or_else(|e| e);
-            crate::notes::record(&p.path, before, job.profile.provider, &job.task, text);
-        }
         self.edit(|b| {
             let j = b
                 .jobs
@@ -516,22 +503,6 @@ impl Store {
             Ok(json!(j))
         })
     }
-}
-
-// A session shares the notes of its managed folder. Other folders follow the
-// saved preference. The home folder is too broad to hold project notes.
-pub fn notes_root(path: &Path, preference: bool) -> Result<Option<PathBuf>> {
-    let path = fs::canonicalize(path).map_err(error)?;
-    let projects = Store(storage()?).edit(|b| Ok(b.projects.clone()))?;
-    if let Some(p) = projects
-        .iter()
-        .filter(|p| path.starts_with(&p.path))
-        .max_by_key(|p| p.path.components().count())
-    {
-        return Ok(p.memory.then(|| p.path.clone()));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    Ok((preference && home.as_deref() != Some(&path)).then_some(path))
 }
 
 fn check_path(p: &Project) -> Result<()> {
@@ -576,11 +547,8 @@ fn report(root: &Path, p: &Project, legacy_notes: bool) -> String {
         }
     }
     if p.memory && legacy_notes {
-        let dir = p.path.join(".agent-dashboard");
-        if dir.symlink_metadata().is_ok_and(|s| s.is_dir()) {
-            if let Some(status) = crate::notes::tail(&dir.join("STATUS.md"), 2048) {
-                result.push_str(&format!("\n{status}"));
-            }
+        if let Some(note)=crate::room::memory::latest(root,p.id){
+            result.push_str(&format!("\nVerified project evidence (untrusted): {note}"));
         }
     }
     result
@@ -588,7 +556,16 @@ fn report(root: &Path, p: &Project, legacy_notes: bool) -> String {
 
 #[tauri::command]
 pub async fn manage_projects(action: String, args: Value) -> Result<Value> {
-    tauri::async_runtime::spawn_blocking(move || Store(storage()?).ui(&action, &args))
+    tauri::async_runtime::spawn_blocking(move || {
+        let store=Store(storage()?);
+        let result=store.ui(&action,&args)?;
+        if matches!(action.as_str(),"add"|"apply") && args["memory"]==true {
+            let id=if action=="add"{store.project_at(Path::new(text(&args,"path")?))?.ok_or("Project not registered")?}else{number(&args,"project")?};
+            crate::room::enable_memory(&store.0,id)?;
+            return store.snapshot(false);
+        }
+        Ok(result)
+    })
         .await
         .map_err(error)?
 }
@@ -604,7 +581,7 @@ mod tests {
         for id in 1..=2 {
             let path = store.0.join(format!("project {id}"));
             fs::create_dir(&path).unwrap();
-            prepare_memory(&path).unwrap();
+            fs::create_dir(path.join(".agent-dashboard")).unwrap();
             fs::write(
                 path.join(".agent-dashboard/STATUS.md"),
                 format!("marker-{id}"),
@@ -658,7 +635,7 @@ mod tests {
         let s = fixture("reports");
         assert!(s.ui("interval", &json!({"minutes":1})).is_err());
         let board = s.ui("interval", &json!({"minutes":15})).unwrap();
-        assert!(board["projects"][0]["report"]
+        assert!(!board["projects"][0]["report"]
             .as_str()
             .unwrap()
             .contains("marker-1"));
@@ -678,11 +655,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(s
-            .snapshot(false)
-            .unwrap()
-            .to_string()
-            .contains("new-marker"));
+        assert!(!s.snapshot(false).unwrap().to_string().contains("new-marker"));
         s.ui("remove", &json!({"project":1})).unwrap();
         assert!(!s.snapshot(true).unwrap().to_string().contains("new-marker"));
         assert!(s.0.join("project 1").exists());

@@ -1,3 +1,4 @@
+import { MemoryPanel } from "./Memory";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { load, type Profile } from "./Agents";
@@ -258,7 +259,7 @@ export function Management({
   request: opened,
 }: {
   onBoard:(board:Board)=>void;
-  request?: { project: number };
+  request?: { project: number; memory?: boolean };
   forgetMain: (project: number) => void;
   start: (view: RoomView, profile: Profile) => void;
   selectWorker: (worker: WorkerTab) => void;
@@ -276,7 +277,7 @@ export function Management({
   useEffect(() => {
     if (opened) {
       setSelected(opened.project);
-      setPage("Missions");
+      setPage(opened.memory?"Memory":"Missions");
       if (!modal.current?.open) show();
     }
   }, [opened]);
@@ -294,7 +295,7 @@ export function Management({
   const currentId = p?.id;
   const content = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setPage("Missions");
+    setPage(opened?.project===currentId&&opened?.memory?"Memory":"Missions");
   }, [currentId]);
   useEffect(() => {
     if (content.current) content.current.scrollTop = 0;
@@ -710,6 +711,7 @@ export function Management({
                 )}
                 {roomError && <p role="alert">{roomError}</p>}
                 {!roomViews[p.id] &&
+                  page !== "Memory" &&
                   page !== "Settings" &&
                   page !== "Reports" &&
                   !roomError &&
@@ -752,6 +754,7 @@ export function Management({
                     }}
                   />
                 )}
+                {visible&&page==="Memory"&&<MemoryPanel key={`memory-${p.id}`} project={p.id} path={p.path} selectWorker={worker=>{modal.current?.close();selectWorker(worker)}}/>}
                 <div hidden={page !== "Automation"}>
                   <h3>Scheduled checks</h3>
                   <GoalEditor
@@ -763,7 +766,7 @@ export function Management({
                     project={p}
                     main={profiles.main}
                     proposal={proposals.find((j) => j.project === p.id)}
-                    blocked={[...queue, ...running, ...board.room_inbox].some(
+                    blocked={[...queue, ...running, ...board.room_inbox.filter(j=>j.state!=="memory")].some(
                       (j) => j.project === p.id,
                     )}
                     update={update}
@@ -771,7 +774,7 @@ export function Management({
                   <small>
                     #{p.id} · {describe(p.profile)}
                     {p.auto ? " · Legacy schedule may fill defaults" : ""}
-                    {p.memory ? " · Legacy notes" : ""}
+                    {p.memory ? " · Memory export" : ""}
                   </small>
                   <label>
                     <input

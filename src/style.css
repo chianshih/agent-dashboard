@@ -1750,3 +1750,8 @@ dialog.tabMenu {
 .termFind {position:absolute;right:0;top:0;z-index:10;background:var(--panel);padding:6px;box-shadow:0 4px 14px #0006;max-width:100%}
 .termFind input {min-width:0}
 .item .toolStep {font-size:.75em;color:var(--accent);overflow:hidden;text-overflow:ellipsis}
+.memoryPanel article {padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.memoryPanel .fileBar {margin:10px 0}
+.memoryPanel .fileBar input {flex:1;min-width:190px}
+.memoryPanel small {display:block;margin:4px 0}
+.memoryPanel pre {white-space:pre-wrap}

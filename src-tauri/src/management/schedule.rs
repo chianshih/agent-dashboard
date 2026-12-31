@@ -307,6 +307,18 @@ fn short(s: &str) -> String {
 }
 
 pub fn start() {
+    std::thread::spawn(|| {
+        if let Ok(root) = storage() {
+            let ids = Store(root.clone()).edit(|board| {
+                Ok(board.projects.iter().filter(|p| p.memory).map(|p| p.id).collect::<Vec<_>>())
+            });
+            for id in ids.unwrap_or_default() {
+                if let Err(e) = crate::room::enable_memory(&root, id) {
+                    eprintln!("Project {id} memory sync: {e}");
+                }
+            }
+        }
+    });
     std::thread::spawn(|| loop {
         let result = storage()
             .and_then(|dir| Store(dir).tick(|main, prompt, path| main.run_in(prompt, true, path)));

@@ -64,3 +64,9 @@
 - Markdown 和 Mermaid 可用 **Live** 邊寫邊看。支援 Markdown 內的 mermaid 程式碼區塊、獨立 .mmd、.mermaid、PNG、JPEG、WebP、GIF、AVIF 和 PDF。Markdown 不執行 HTML、不載入外部圖片。限 UTF-8 文字 1 MiB、圖片與 PDF 16 MiB。超過 15 萬字元停用語法高亮，30 萬字元以上的 Markdown 顯示原文。資料夾上限一萬筆，不列出符號連結和 .git。
 - 在 **Git** 或 Mission 的 **Worktree changes** 選檔，按 **Side by side** 對照前後版本，或保留 **Unified**。點選程式碼行可留言。**Copy feedback** 複製內容，**Draft in session** 帶入檔名、行號與片段。Git 使用目前 Session，Mission 使用原生對話，無法恢復時只提供複製。
 - 草稿只留在視窗記憶體中。核對對話和提示文字後，按 **Paste without sending** 貼入終端，再自行送出。切換檔案前請先複製或轉出留言。
+
+## 專案記憶與舊筆記
+
+已登錄的專案可在 **Memory** 搜尋、篩選與批次核准或拒絕提案，尚未設定 Main 也能使用。已核准的記憶可以退役。Main 結案時，成功任務中明確提出的記憶會標示 `main-review`。請從來源任務核對證據。
+
+啟用 Memory 匯出後，Dashboard 會在專案的 `.agent-dashboard/` 備份原本的 MEMORY、DECISIONS、STATUS Markdown 為 `*.md.legacy`，一次匯入為待審核資料，並從 SQLite 產生唯讀 Markdown。匯出包含待審核內容。提交專案前請檢查這些檔案是否含有私密資料。若備份衝突或出現疑似密鑰，請先保存並檢查原檔，再從 Memory 重試。

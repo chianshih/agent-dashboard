@@ -86,7 +86,7 @@ if [ "$1" = "-p" ]; then
       case "$*" in *--strict-mcp-config*"--output-format json"*"--model haiku"*) ;; *) exit 37;; esac
       input=$(cat)
       case "$input" in *codex-only*|*+updated*) exit 38;; *+claude-only*) ;; *) exit 39;; esac
-      printf '%s\n' '{"type":"result","total_cost_usd":0.00123,"result":"{\"subject\":\"Add Claude fixture\"}"}'
+      printf '%s\n' '{"type":"result","total_cost_usd":0.0123,"result":"{\"subject\":\"Add Claude fixture\"}"}'
       exit 0;;
     *--dashboard-room-mcp*)
       input=$(cat)
@@ -131,8 +131,8 @@ requests = [{"method":"initialize","params":{}},{"method":"tools/list","params":
 lines = subprocess.check_output([cfg["command"],*cfg["args"]],input="".join(json.dumps(dict(r,jsonrpc="2.0",id=i))+"\n" for i,r in enumerate(requests)),text=True)
 init, tools, progress = [json.loads(s)["result"] for s in lines.splitlines()]
 assert {t["name"] for t in tools["tools"]} == {"memory_write","memory_query","project_progress"}
-assert "QA verified coding snapshot" in init["instructions"]
-assert any(m["author"]=="coding:claude" for m in json.loads(progress["content"][0]["text"])["memory"])
+assert "Verify the room fixture" in init["instructions"]
+assert any(m["role"]=="coding" for m in json.loads(progress["content"][0]["text"])["tasks"])
 PYMEMORY
   python3 - "$@" <<'PYHOOK' || exit 25
 import json, shlex, subprocess, sys
@@ -185,7 +185,7 @@ if [ "$1" = "exec" ]; then
       case "$*" in *"--sandbox read-only"*--ephemeral*--json*"--model gpt-6-luna"*) ;; *) exit 37;; esac
       case "$prompt" in *claude-only*|*+updated*) exit 38;; *+codex-only*) ;; *) exit 39;; esac
       printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"subject\":\"Add Codex fixture\"}"}}'
-      printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":500,"output_tokens":100,"reasoning_output_tokens":40}}'
+      printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":100000,"cached_input_tokens":50000,"output_tokens":10000,"reasoning_output_tokens":40}}'
       exit 0;;
     *"You are this project's Main handling"*)
       final=
@@ -298,7 +298,7 @@ test "$(git -C "$root/test project" log -3 --format=%s)" = $'Smoke commit\nAdd C
 test ! -e "$root/test project/isolated.txt"
 test "$(cat "$root/claude-room-launch")" = $'new\nresume\nresume\nnew\nresume'
 test "$(find "$root/data/agent-dashboard/rooms/1/worktrees" -name isolated.txt | wc -l)" -eq 2
-grep -Fq notes-hook "$root/codex-args"
+if grep -Fq notes-hook "$root/codex-args"; then exit 29; fi
 grep -Fxq fixture-visible "$root/codex-args"
 grep -Fq 'model_reasoning_effort="high"' "$root/codex-args"
 grep -Fq 'Fixture output from project' "$root/codex-args"

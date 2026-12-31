@@ -19,7 +19,7 @@ fn tools(main: bool) -> Value {
         tool("memory_query","Find brief, project-scoped memory matches. Use a specific query or retrieve one full record by numeric ID.",
             json!({"query":text,"id":integer,"kind":text,"status":text,"limit":{"type":"integer","minimum":1,"maximum":10}}),&[]),
         tool("memory_write","Propose one evidence-backed finding, progress item, decision or verification. Dashboard records author and verification status.",
-            json!({"kind":{"type":"string","enum":["finding","progress","decision","verification"]},"title":text,"body":text,"evidence":text}),
+            json!({"kind":{"type":"string","enum":["finding","progress","decision","verification"]},"title":text,"body":text,"evidence":text,"supersedes":integer}),
             &["kind","title","body","evidence"]),
     ];
     if main {
@@ -77,6 +77,10 @@ impl Room {
     fn scope(&self, token: &str) -> Result<(&'static str, String, String)> {
         Store(self.root.clone()).room_project(self.id)?;
         uuid(token)?;
+        if let Some(peer) = self.db.query("SELECT provider FROM memory_peer WHERE token=?", &[token])?.first() {
+            return Ok(("Peer",format!("tab:{}",field(peer,"provider")),"interactive".into()));
+        }
+
         let settings = self.db.one(
             "SELECT session,main_profile,mcp_token FROM room WHERE id=1",
             &[],
@@ -90,9 +94,6 @@ impl Room {
                 format!("main:{provider}"),
                 field(&settings, "session").into(),
             ));
-        }
-        if let Some(peer) = self.db.query("SELECT provider FROM memory_peer WHERE token=?", &[token])?.first() {
-            return Ok(("Peer",format!("tab:{}",field(peer,"provider")),"interactive".into()));
         }
         let job = self
             .db

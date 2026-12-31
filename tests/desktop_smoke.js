@@ -6,7 +6,7 @@ async function until(test) {
     if (test()) return;
     await wait(100);
   }
-  throw Error("Timeout: " + test);
+  throw Error("Timeout: " + test + " " + [q(".management")?.open,q(".projectPages [aria-pressed=true]")?.textContent,q(".workspaceSettings")?.hidden,q(".projectScroll")?.innerText.slice(0,75)]);
 }
 async function detachFromMenu(button) {
   button.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,cancelable:true}));
@@ -112,10 +112,10 @@ async function checkClaudeRoomResume(project, path) {
 async function test() {
   await until(() => q(".today b"));
   if (localStorage.getItem("restarting")) {
-    await until(() => q(".today b")?.textContent === "$4.001335");
+    await until(() => q(".today b")?.textContent === "$4.02");
     q(".today").click();
-    await until(() => q(".draftCost")?.textContent.includes("$0.001335"));
-    if (q(".spend strong")?.textContent !== "$4.001335") throw Error("Wrong generation project");
+    await until(() => q(".draftCost")?.textContent.includes("$0.02"));
+    if (q(".spend strong")?.textContent !== "$4.02") throw Error("Wrong generation project");
     q(".usage button").click();
     await until(
       () =>
@@ -277,7 +277,7 @@ async function test() {
     await until(() => field.value === title && !field.disabled && document.activeElement === field);
     if (!q('[aria-label="Unstage z-' + provider + '"]') || !q(".commitDraft button").disabled)
       throw Error("Generation changed staging or allowed overwriting the draft");
-    const expected = provider === "codex" ? "$4.000105" : "$4.001335";
+    const expected = provider === "codex" ? "$4.01" : "$4.02";
     await until(() => q(".today b")?.textContent === expected);
     setText(field, title + " edited");
     await until(() => !q(".commitBox .primary").disabled);

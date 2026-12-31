@@ -408,8 +408,9 @@ fn review_depth_survives_restart_and_room_schedule_excludes_markdown() {
         .is_empty());
     assert_eq!(room.settings().unwrap()["allowance"], 2);
 
-    crate::agents::prepare_memory(&room.path).unwrap();
+    fs::create_dir_all(room.path.join(".agent-dashboard")).unwrap();
     for name in ["STATUS", "MEMORY", "DECISIONS"] {
+        let _=fs::remove_file(room.path.join(format!(".agent-dashboard/{name}.md")));
         fs::write(
             room.path.join(format!(".agent-dashboard/{name}.md")),
             "LEGACY_NOTES_FIXTURE",
@@ -611,11 +612,12 @@ fn shared_progress_is_bounded_and_scoped_to_one_project() {
     }
     assert!(call(&codex,"project_progress",json!({"project":2})).is_err());
     let notes = room.path.join(".agent-dashboard");
-    fs::create_dir(&notes).unwrap();
+    fs::create_dir_all(&notes).unwrap();
+    fs::remove_file(notes.join("STATUS.md")).unwrap();
     fs::write(notes.join("STATUS.md"), "older tab update").unwrap();
-    assert_eq!(current()["unverified_status_note"],"older tab update");
+    assert!(current()["unverified_status_note"].is_null());
     fs::write(notes.join("STATUS.md"), "latest tab update").unwrap();
-    assert_eq!(current()["unverified_status_note"],"latest tab update");
+    assert!(current()["unverified_status_note"].is_null());
     let startup = room.startup("guide");
     assert!(startup.contains("完成測試"));
     assert!(!startup.contains("private detailed evidence"));
@@ -982,7 +984,7 @@ fn version_3_rooms_gain_the_resume_column() {
     drop(room);
     for _ in 0..2 {
         let room = f.room(1);
-        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 5);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 6);
         assert_eq!(room.work(field(&job, "id")).unwrap()["resume"], 0);
         // A half-applied upgrade, column present but still version 3, is harmless.
         room.db.exec("PRAGMA user_version=3").unwrap();
@@ -1534,7 +1536,7 @@ fn version_4_rooms_gain_the_warnings_column() {
     drop(room);
     for _ in 0..2 {
         let room = f.room(1);
-        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 5);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 6);
         assert_eq!(room.work(field(&job, "id")).unwrap()["warnings"], json!([]));
         room.db.exec("PRAGMA user_version=4").unwrap();
     }
@@ -1882,4 +1884,68 @@ fn an_unfinished_apply_is_shown_and_its_backup_kept() {
     shown();
     Store(f.0.clone()).forget(1, |_| Ok(())).unwrap();
     assert_eq!(fs::read_to_string(backup(&room, &id).join("only-copy")).unwrap(), "keep");
+}
+
+#[test]
+fn memory_without_main_imports_once_and_carries_forward() {
+    use std::os::unix::fs::PermissionsExt;
+    let f=Fixture::new();
+    let dir=f.0.join("alpha/.agent-dashboard");
+    fs::create_dir_all(&dir).unwrap();
+    let old="# MEMORY\n- 2026-12-30 中文 marker\n  evidence\n- 2026-12-31 second";
+    fs::write(dir.join("MEMORY.md"),old).unwrap();
+    let room=Room::open_mode(&f.0,1,None,true).unwrap();
+    assert!(!exists(&f.0,1));
+    let peer=room.peer_token(Provider::Claude).unwrap();
+    let items=rpc::call(&room,&peer,"memory_query",&json!({"query":"中文 legacy"}),false).unwrap();
+    assert_eq!(items[0]["status"],"proposed");
+    assert_eq!(items[0]["author"],"legacy-notes");
+    assert!(rpc::call(&room,&peer,"delegate",&args("coding","routine"),false).is_err());
+    assert_eq!(fs::read_to_string(dir.join("MEMORY.md.legacy")).unwrap(),old);
+    assert_eq!(fs::metadata(dir.join("MEMORY.md")).unwrap().permissions().mode()&0o222,0);
+    assert_eq!(inbox(&f.0,&[1]).unwrap()[0]["state"],"memory");
+    room.ui("verify",&json!({"ids":[1,2]})).unwrap();
+    assert!(inbox(&f.0,&[1]).unwrap().is_empty());
+    let main=f.room(1);
+    assert!(exists(&f.0,1));
+    assert_eq!(main.settings().unwrap()["mode"],"chat");
+    assert_eq!(main.db.query("SELECT * FROM memory",&[]).unwrap().len(),2);
+    assert_eq!(main.memory_query(&json!({"id":1})).unwrap()["verified_by"],"human");
+}
+#[test]
+fn memory_replacement_is_atomic_and_secrets_are_rejected(){
+    let f=Fixture::new();let r=f.room(1);
+    let mut args=json!({"title":"Test","body":"evidence","kind":"finding","evidence":"中文 log"});
+    for bad in ["sk-1234567890abcdef","password=1234567890abcd","-----BEGIN OPENSSH PRIVATE KEY-----"]{
+        args["body"]=json!(bad);
+        assert!(r.memory_write(&args,"tab","interactive").is_err());
+    }
+    args["body"]=json!("good");
+    r.memory_write(&args,"tab","interactive").unwrap();
+    assert!(r.review_memory("verify",&json!({"ids":[1,999]})).is_err());
+    r.review_memory("verify",&json!({"id":1})).unwrap();
+    args["supersedes"]=json!(1);
+    r.memory_write(&args,"tab","interactive").unwrap();
+    assert_eq!(r.memory_query(&json!({"id":1})).unwrap()["status"],"verified");
+    r.review_memory("verify",&json!({"id":2})).unwrap();
+    assert_eq!(r.memory_query(&json!({"id":1})).unwrap()["status"],"superseded");
+    r.review_memory("retire",&json!({"id":2})).unwrap();
+    assert!(r.memory_query(&json!({"query":"good"})).unwrap().as_array().unwrap().is_empty());
+}
+#[test]
+fn only_closed_completed_work_verifies_explicit_proposals(){
+ for (outcome,action,expected) in [("completed","close","main-review"),("blocked","close",""),("completed","request_decision","")]{
+    let f=Fixture::new();let r=f.room(1);
+    let w=r.insert(&args("coding","human"),"",0).unwrap();
+    let id=field(&w,"id");
+    r.approve(id).unwrap();
+    r.transition(id,"queued","running").unwrap();
+    r.memory_write(&json!({"kind":"verification","title":"Probe","body":"ok","evidence":"fixture"}),"coding:claude",id).unwrap();
+    r.finish_worker(id,runner::WorkerResult{outcome:outcome.into(),summary:"done".into(),evidence:"test".into(),question:String::new()}).unwrap();
+    r.transition(id,"review_queued","reviewing").unwrap();
+    r.finish_review(&r.work(id).unwrap(),runner::MainResult{action:action.into(),summary:"done".into(),options:"approve?".into(),follow_up:Value::Null}).unwrap();
+    let rows=r.db.query("SELECT * FROM memory",&[]).unwrap();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0]["verified_by"],expected);
+ }
 }

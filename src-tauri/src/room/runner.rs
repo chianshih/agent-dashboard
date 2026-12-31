@@ -927,12 +927,6 @@ impl Room {
         self.db.transaction(|| {
             self.db.change("UPDATE work SET outcome=?,summary=?,evidence=? WHERE id=?",
                 &[&result.outcome,&result.summary,&result.evidence,id])?;
-            let job = self.work(id)?;
-            let profile: Profile = serde_json::from_str(field(&job, "profile")).map_err(error)?;
-            let author = format!("{}:{}", field(&job, "role"), rpc::provider_name(profile.provider));
-            let title = format!("{} · {}", field(&job, "role"), field(&job, "task").chars().take(68).collect::<String>());
-            self.db.change("INSERT INTO memory(kind,title,body,evidence,status,author,run) VALUES('progress',?,?,?,'proposed',?,?)",
-                &[&title,&result.summary,&result.evidence,&author,id])?;
             if result.outcome == "decision" {
                 self.db.change("UPDATE work SET summary=summary||char(10)||? WHERE id=?",&[&result.question,id])?;
             }
@@ -1022,6 +1016,9 @@ impl Room {
                 "completed"
             };
             self.transition(id, "reviewing", state)?;
+            if result.action=="close" && job["outcome"]=="completed" {
+                self.verify_run(id)?;
+            }
             if result.action != "follow_up" || depth >= MAX_DEPTH {
                 return Ok(None);
             }
@@ -1079,6 +1076,7 @@ impl Room {
                 }
             }
         })?;
+        self.sync_memory();
         if let Some(work) = next {
             if work["state"] == "queued" && work["reused"] != true {
                 self.wake(field(&work, "id"))?;

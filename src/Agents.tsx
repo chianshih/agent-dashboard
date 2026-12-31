@@ -269,8 +269,7 @@ export function Agents({
             checked={settings.memory}
             onChange={(e) => change({ memory: e.target.checked })}
           />{" "}
-          Share project notes in .agent-dashboard/ with every Claude and Codex
-          session and ask for an update after each turn of work
+          Enable SQLite memory before Main setup and read-only Markdown exports for managed projects
         </label>
         {error && <div role="alert">{error}</div>}
         <div className="row">

@@ -39,6 +39,7 @@ const alerts = new Set([
   "Completed",
   "Failed",
   "Error",
+  "memory",
   "approval",
   "decision",
   "review",
@@ -54,6 +55,7 @@ const alerts = new Set([
 const priority = new Set([
   "Permission",
   "Waiting",
+  "memory",
   "approval",
   "decision",
   "review",
@@ -74,7 +76,7 @@ export function Desk({
   workers: WorkerTab[];
   sessions: OverviewSession[];
   folders: string[];
-  project: (id: number) => void;
+  project: (id: number,memory?:boolean) => void;
   session: (id: string) => void;
   mission: (item: WorkerTab) => void;
   folder: (path: string) => void;
@@ -123,7 +125,7 @@ export function Desk({
         title: j.task,
         path: board?.projects.find((p) => p.id === j.project)?.path ?? "",
         state: j.state,
-        go: () => project(j.project),
+        go: () => project(j.project,j.state==="memory"),
       })),
     ...Array.from(new Set([...paths.keys(), ...folders])).map((path) => ({
       id: "p" + path,

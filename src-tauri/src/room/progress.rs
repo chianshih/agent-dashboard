@@ -34,31 +34,18 @@ impl Room {
         let mut entries = Vec::new();
         for (kind, limit) in [
             ("decision", "2"),
-            ("progress", "3"),
+            ("finding", "2"),
             ("verification", "1"),
-            ("finding", "1"),
+            ("progress", "3"),
         ] {
             entries.extend(self.db.query(
                 "SELECT id,kind,substr(title,1,72) AS title,substr(body,1,160) AS excerpt,status,author,created
                  FROM memory WHERE kind=? AND status IN ('verified','proposed')
-                 ORDER BY CASE WHEN kind='decision' THEN status='verified' END DESC,id DESC LIMIT ?",
+                 ORDER BY status='verified' DESC,id DESC LIMIT ?",
                 &[kind,limit])?);
         }
-        let mut result = json!({"tasks":tasks,"memory":entries});
-        // The optional Markdown bridge covers updates from older interactive tabs.
-        let dir = self.path.join(".agent-dashboard");
-        if Store(self.root.clone()).room_project(self.id)?.notes
-            && self.path.canonicalize().ok().as_ref() == Some(&self.path)
-            && dir.symlink_metadata().is_ok_and(|m| m.is_dir())
-        {
-            if let Some(text) = crate::notes::tail(&dir.join("STATUS.md"), 768) {
-                let text = text.trim().trim_start_matches("# STATUS").trim();
-                if !text.is_empty() {
-                    result["unverified_status_note"] = json!(text);
-                }
-            }
-        }
-        Ok(result)
+        entries.sort_by_key(|r|r["status"]!="verified");
+        Ok(json!({"tasks":tasks,"memory":entries}))
     }
 
     pub(super) fn startup(&self, guide: &str) -> String {
@@ -68,7 +55,7 @@ impl Room {
             return output;
         };
         let mut data = String::new();
-        for (group, limit) in [("tasks", 2), ("memory", 7)] {
+        for (group, limit) in [("memory", 7), ("tasks", 2)] {
             for row in snapshot[group].as_array().into_iter().flatten().take(limit) {
                 let line = format!("\n{row}");
                 if data.len() + line.len() <= 1800 {
@@ -89,8 +76,8 @@ pub fn tab_arguments(path: &Path, provider: Provider) -> Result<Vec<String>> {
     let Some(id) = Store(root.clone()).project_at(path)? else {
         return Ok(vec![]);
     };
-    if !exists(&root, id) {
+    if !exists(&root, id) && !Store(root.clone()).room_project(id)?.notes {
         return Ok(vec![]);
     }
-    Room::open(&root, id, None)?.peer_arguments(provider)
+    Room::open_mode(&root,id,None,true)?.peer_arguments(provider)
 }

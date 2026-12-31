@@ -6,7 +6,7 @@ mod git;
 mod history;
 mod management;
 mod models;
-mod notes;
+
 mod overview;
 mod room;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -132,8 +132,7 @@ struct Launch {
     #[serde(rename = "workerProject")]
     worker_project: Option<u64>,
     agent: Option<agents::Agent>,
-    #[serde(default)]
-    memory: bool,
+
     provider: Option<Provider>,
     key: String,
     mode: String,
@@ -153,7 +152,6 @@ fn start(
         room_project,
         worker_project,
         agent,
-        memory,
         provider,
         key,
         mode,
@@ -242,9 +240,6 @@ fn start(
                     )?);
                 } else {
                     cmd.args(room::progress::tab_arguments(&path, provider)?);
-                    if let Some(root) = management::notes_root(&path, memory)? {
-                        hooks = notes::arguments(provider, &root)?;
-                    }
                 }
                 if provider == Provider::Claude {
                     desktop::settings(&key, &mut hooks)?;
@@ -397,7 +392,7 @@ fn main() {
         return;
     }
     if mode.as_deref() == Some("--notes-hook") {
-        notes::hook();
+        // Old tmux sessions may still call this retired hook.
         return;
     }
     if mode.as_deref() == Some("--handoff") {

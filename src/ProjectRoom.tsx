@@ -134,7 +134,7 @@ type Progress = {
     title: string;
   })[];
   memory: (Memory & { excerpt: string; created: number })[];
-  unverified_status_note?: string;
+
 };
 
 function SharedProgress({ project }: { project: number }) {
@@ -190,15 +190,7 @@ function SharedProgress({ project }: { project: number }) {
                 <div>{entry.excerpt}</div>
               </article>
             ))}
-            {data.unverified_status_note && (
-              <article>
-                <small>STATUS.md · Unverified</small>
-                <div>{data.unverified_status_note}</div>
-              </article>
-            )}
-            {!data.tasks.length &&
-              !data.memory.length &&
-              !data.unverified_status_note && <p>No shared progress yet.</p>}
+            {!data.tasks.length && !data.memory.length && <p>No shared progress yet.</p>}
           </>
         )
       )}
@@ -360,7 +352,7 @@ export function ProjectRoom({
   const [workerProfile, setWorkerProfile] = useState(view.worker_profile);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [history, setHistory] = useState<Handoff[]>([]);
-  const [memory, setMemory] = useState<Memory>();
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [archiving, setArchiving] = useState<{ job: Handoff; remove: boolean }>();
@@ -846,56 +838,6 @@ export function ProjectRoom({
       <div hidden={page !== "Memory"}>
         {visible && page === "Memory" && (
           <SharedProgress key={view.project} project={view.project} />
-        )}
-        {!!view.memory.length && (
-          <details>
-            <summary>Recent project memory · {view.memory.length}</summary>
-            {view.memory.map((entry) => (
-              <div className="row roomItem" key={entry.id}>
-                <button
-                  onClick={() =>
-                    room<Memory>(view.project, "memory", { id: entry.id }).then(
-                      setMemory,
-                      (err) => setError(String(err)),
-                    )
-                  }
-                >
-                  #{entry.id} · {entry.kind}
-                </button>
-                <span title={entry.title}>{entry.title}</span>
-                <small>
-                  {entry.status} · {entry.author}
-                </small>
-              </div>
-            ))}
-            {memory && (
-              <article className="assignment">
-                <b>{memory.title}</b>
-                <pre>{memory.body}</pre>
-                <pre>{memory.evidence}</pre>
-                <small>
-                  {memory.author} · {memory.run}
-                </small>
-                {view.memory.find((entry) => entry.id === memory.id)?.status ===
-                  "proposed" && (
-                  <div className="row">
-                    <button
-                      disabled={busy}
-                      onClick={() => act("verify", { id: memory.id })}
-                    >
-                      Mark verified
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => act("reject_memory", { id: memory.id })}
-                    >
-                      Reject memory
-                    </button>
-                  </div>
-                )}
-              </article>
-            )}
-          </details>
         )}
       </div>
     </section>
