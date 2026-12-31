@@ -70,7 +70,7 @@ export function Overview({
   folders: string[];
   openSession: (key: string) => void;
   newSession: (path: string) => void;
-  review: () => void;
+  review: (project: number) => void;
   children?: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -195,7 +195,7 @@ export function Overview({
                 </button>
               </div>
               {jobs.map((j) => (
-                <button className="cardRow" key={j.id} onClick={review}>
+                <button className="cardRow" key={j.id} onClick={() => review(j.project)}>
                   <small className={j.state === "running" ? "Working" : "Waiting"}>
                     {decisions[j.state]}
                   </small>

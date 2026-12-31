@@ -33,7 +33,13 @@ elif '"role":"report"' in prompt or '"role":"simple"' in prompt:
     assert model == "gpt-6-luna"
 else:
     assert model == "gpt-6.2-sol"
-if '"role":"simple"' in prompt and not review:
+if '"base":"folder"' in prompt and not review:
+    assert "--skip-git-repo-check" in sys.argv
+    assert not pathlib.Path(".git").exists()
+    assert pathlib.Path("dirty.txt").read_text() == "local user change"
+    pathlib.Path("direct.txt").write_text("Folder mission")
+    result = {"outcome":"completed","summary":"Updated live files","evidence":"direct.txt"}
+elif '"role":"simple"' in prompt and not review:
     assert sys.argv[sys.argv.index("--sandbox") + 1] == "read-only"
     result = {"outcome":"completed","summary":"Short recap","evidence":"User notes"}
 elif '"role":"research"' in prompt:
@@ -170,10 +176,11 @@ def main():
         (mocks / "claude").write_text(CLAUDE_MOCK)
         (mocks / "claude").chmod(0o700)
         env = {**os.environ, "PATH": f"{mocks}:{os.environ['PATH']}"}
-        alpha, beta = [Room(root, number, env) for number in (1, 2)]
+        alpha, beta, plain = [Room(root, number, env) for number in (1, 2, 3)]
+        (plain.path / ".git").rename(root / "unused-git")
         (root / "board.json").write_text(json.dumps({
-            "next": 2, "projects": [{"id": w.project, "path": str(w.path), "profile": PROFILE,
-                "memory": True, "auto": False, "routine": False, "report": ""} for w in (alpha, beta)],
+            "next": 3, "projects": [{"id": w.project, "path": str(w.path), "profile": PROFILE,
+                "memory": True, "auto": False, "routine": False, "report": ""} for w in (alpha, beta, plain)],
             "jobs": [], "interval": 0, "checked": 0,
         }))
         try:
@@ -287,6 +294,18 @@ def main():
             assert result["evidence"] == "baseline.txt"
             assert len(beta.tool("project_status")["recent"]) == 4
             print("Direct research request, read-only worker and blocked automatic benchmark passed.")
+            plain.start()
+            assert plain.tool("project_status")["workspace"] == {"mode":"folder","git_dir":""}
+            direct = plain.tool("delegate", {"role":"coding","risk":"routine","task":"Write direct.txt",
+                "acceptance":"Check direct.txt","user_authorization":{"quote":"Write direct.txt",
+                "scope":"Folder edit","turn":"folder-1"}})
+            finished = wait_until(lambda: plain.tool("handoff_get", {"id":direct["id"]}),
+                                  lambda row: row["state"] == "completed")
+            assert finished["base"] == "folder"
+            assert (plain.path / "direct.txt").read_text() == "Folder mission"
+            assert not (plain.path / ".git").exists()
+            assert not (root / "rooms/3/worktrees").exists()
+            print("Folder mission with live files, no Git and no copied tree passed.")
             claude = {"provider":"claude","model":"","effort":""}
             (root / "worker-profile.json").write_text(json.dumps(claude))
             with sqlite3.connect(alpha.db) as db:
@@ -304,6 +323,7 @@ def main():
         finally:
             alpha.stop()
             beta.stop()
+            if plain.process: plain.stop()
 
 
 if __name__ == "__main__":

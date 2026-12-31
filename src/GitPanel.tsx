@@ -1,3 +1,4 @@
+import { load, type Profile } from "./Agents";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
@@ -117,11 +118,30 @@ export function GitPanel({
   const [notice, setNotice] = useState("");
   const [view, setView] = useState<View>("changes");
   const [message, setMessage] = useState("");
+  const [provider, setProvider] = useState<Profile["provider"]>(() => {
+    const saved = localStorage.getItem("gitCommitProvider");
+    return saved === "claude" || saved === "codex" ? saved : load().main.provider;
+  });
+  const confirmAuto = useRef<HTMLDialogElement>(null);
   const [filter, setFilter] = useState("");
   const [all, setAll] = useState(false);
   const [confirm, setConfirm] = useState<Item[]>();
   const [task, setTask] = useState("");
   const [reading, setReading] = useState(false);
+  useEffect(() => {
+    function reset() {
+      setRepo(undefined);
+      choose(undefined);
+      setConfirm(undefined);
+      setMessage("");
+      setNotice("");
+      setActionError("");
+      setBranch("");
+      refresh((n) => n + 1);
+    }
+    window.addEventListener("dashboard-workspace", reset);
+    return () => window.removeEventListener("dashboard-workspace", reset);
+  }, []);
   useEffect(() => {
     let disposed = false,
       timer = 0;
@@ -134,7 +154,7 @@ export function GitPanel({
           setError("");
         }
       } catch (e) {
-        if (!disposed) setError(String(e));
+        if (!disposed) { setRepo(undefined); setError(String(e)); }
       } finally {
         if (!disposed) {
           setReading(false);
@@ -149,10 +169,10 @@ export function GitPanel({
     };
   }, [path, revision, visible]);
   useEffect(() => {
-    if (!selection || !visible) return;
+    if (!selection || !visible || !repo) return;
     let disposed = false;
     invoke<string>("hash" in selection ? "git_show" : "git_diff", {
-      path,
+      path: repo.root,
       ...selection,
     })
       .then((text) => {
@@ -195,7 +215,7 @@ export function GitPanel({
   const apply = () =>
     run(create ? "Creating worktree" : "Switching branch", async () => {
       const folder = await invoke<string>("git_branch", {
-        path,
+        path: repo?.root,
         branch,
         create,
       });
@@ -206,7 +226,7 @@ export function GitPanel({
   const stage = (items: Item[], add: boolean) =>
     run((add ? "Staging " : "Unstaging ") + count(items.length), async () => {
       const files = items.map((i) => i.file);
-      await invoke("git_stage", { path, files, add });
+      await invoke("git_stage", { path: repo?.root, files, add });
       if (selection && "file" in selection && files.includes(selection.file))
         select({ file: selection.file, staged: add });
       return "";
@@ -214,7 +234,7 @@ export function GitPanel({
   const commit = () =>
     run("Committing", async () => {
       const hash = await invoke<string>("git_commit", {
-        path,
+        path: repo?.root,
         message,
         expected: staged.map((i) => i.file),
       });
@@ -237,6 +257,26 @@ export function GitPanel({
       staged.push({ file, staged: true, code: index, counts: f.staged, size: f.size });
     if (work !== " ")
       working.push({ file, staged: false, code: work, counts: f.unstaged, size: f.size });
+  }
+  const autoRisk = staged.find(item => concern({...item, code: "A"}));
+  const providerName = provider === "claude" ? "Claude" : "Codex";
+  const autoDisabled = pending || !staged.length || !!conflicts.length || !!message.trim();
+  function autoCommit() {
+    if (!repo || autoDisabled) return;
+    confirmAuto.current?.close();
+    return run(`Writing a message with ${providerName} and committing ${count(staged.length)}`, async () => {
+      const result = await invoke<{hash: string; subject: string}>("git_auto_commit", {
+        path: repo.root,
+        request: {
+          provider,
+          branch: repo.branch,
+          head: repo.commits[0]?.hash ?? "",
+          expected: staged.map(item => item.file),
+        },
+      });
+      select();
+      return `Committed ${result.hash} to ${repo.branch} · ${result.subject}`;
+    });
   }
   const target = repo?.root + "-" + branch.replaceAll("/", "-");
   function group(title: string, items: Item[], add?: boolean) {
@@ -332,8 +372,6 @@ export function GitPanel({
         className="gitButton"
         onClick={() => {
           setVisible(true);
-          setActionError("");
-          setNotice("");
           dialog.current?.showModal();
         }}
       >
@@ -379,6 +417,8 @@ export function GitPanel({
         <p>
           {repo?.root || path} {repo?.tracking && " · " + repo.tracking}
         </p>
+        {notice && <p role="status">{notice}</p>}
+        {actionError && <p role="alert">{actionError}</p>}
         {pending && (
           <p role="status" className="Working">
             {task}… You can close this panel. It continues in the background.
@@ -390,8 +430,7 @@ export function GitPanel({
           <p>Reading Git status…</p>
         ) : !repo ? (
           <p>
-            This folder is outside a Git working tree. Open a project containing
-            a Git repository to view changes.
+            No Git repository selected. In a managed project, choose Projects &amp; decisions → Workspace to select a repository.
           </p>
         ) : (
           <>
@@ -524,41 +563,74 @@ export function GitPanel({
               </div>
             )}
             {view === "changes" && !!repo.files.length && (
-              <form
-                className="commitBox"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void commit();
-                }}
-              >
-                <textarea
-                  aria-label="Commit message"
-                  rows={2}
-                  placeholder={
-                    staged.length
-                      ? "Commit message"
-                      : "Stage files to write a commit"
-                  }
-                  disabled={pending || !staged.length}
-                  value={message}
-                  onChange={(e) => setMessage(e.target.value)}
-                />
-                <button
-                  className="primary"
-                  disabled={
-                    pending ||
-                    !staged.length ||
-                    !!conflicts.length ||
-                    !message.trim()
-                  }
+              <>
+                <form
+                  className="commitBox"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void commit();
+                  }}
                 >
-                  {pending
-                    ? "Working…"
-                    : "Commit " +
-                      staged.length +
-                      (staged.length === 1 ? " file" : " files")}
-                </button>
-              </form>
+                  <textarea
+                    aria-label="Commit message"
+                    rows={2}
+                    placeholder={
+                      staged.length
+                        ? "Commit message"
+                        : "Stage files to write a commit"
+                    }
+                    disabled={pending || !staged.length}
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                  />
+                  <button
+                    className="primary"
+                    disabled={
+                      pending ||
+                      !staged.length ||
+                      !!conflicts.length ||
+                      !message.trim()
+                    }
+                  >
+                    {pending
+                      ? "Working…"
+                      : "Commit " +
+                        staged.length +
+                        (staged.length === 1 ? " file" : " files")}
+                  </button>
+                </form>
+                <div className="autoCommit">
+                  <small id="autoCommitHint">
+                    {message.trim() ? "Clear the manual message to use Auto Commit." :
+                      !staged.length ? "Stage files to enable Auto Commit." :
+                      conflicts.length ? "Resolve conflicts before committing." :
+                      `Sends a staged diff preview to ${providerName}. Commits ${count(staged.length)} locally without pushing.`}
+                  </small>
+                  <select aria-label="Auto Commit provider" value={provider} disabled={pending}
+                    onChange={e => {
+                      const choice = e.target.value === "claude" ? "claude" : "codex";
+                      setProvider(choice);
+                      localStorage.setItem("gitCommitProvider", choice);
+                    }}>
+                    <option value="codex">Codex · Luna</option>
+                    <option value="claude">Claude · Haiku</option>
+                  </select>
+                  <button type="button" className="primary" disabled={autoDisabled || !!confirm}
+                    aria-describedby="autoCommitHint" onClick={() => {
+                      if (autoRisk || staged.length > 50) confirmAuto.current?.showModal();
+                      else void autoCommit();
+                    }}>Auto Commit</button>
+                </div>
+                <dialog ref={confirmAuto} aria-label="Review Auto Commit" className="autoConfirm">
+                  <h2>Commit {count(staged.length)} to {repo.branch}?</h2>
+                  {autoRisk && <p role="alert">{autoRisk.file} may be private or very large.</p>}
+                  <p>{providerName} will receive a preview of the staged diff. All staged files will be committed locally, including files hidden by the filter.</p>
+                  <div className="row">
+                    <button onClick={() => confirmAuto.current?.close()}>Cancel</button>
+                    <button disabled={autoDisabled} onClick={autoCommit}>Send and commit</button>
+                  </div>
+                </dialog>
+              </>
             )}
             {view === "branches" && (
               <>
@@ -650,8 +722,6 @@ export function GitPanel({
             </button>
               </>
             )}
-            {notice && <p role="status">{notice}</p>}
-            {actionError && <p role="alert">{actionError}</p>}
           </>
         )}
       </dialog>

@@ -32,9 +32,12 @@ mkdir -p "$CLAUDE_CONFIG_DIR/projects/fixture" "$CLAUDE_CONFIG_DIR/sessions"
   git config user.email test@example.invalid
   git config commit.gpgsign false
   echo original > "test file"
+  touch z-codex z-claude
   git add .
   git -c user.name=Test -c user.email=test@example.invalid commit --no-gpg-sign -qm Initial
   echo updated >> "test file"
+  echo codex-only > z-codex
+  echo claude-only > z-claude
 )
 id=f7f534c6-c083-47e6-b31b-47273fb676e6
 cat >"$CLAUDE_CONFIG_DIR/projects/fixture/$id.jsonl" <<DATA
@@ -45,6 +48,12 @@ cat > "$root/bin/claude" <<'MOCK'
 #!/bin/sh
 if [ "$1" = "-p" ]; then
   case "$*" in
+    *--no-session-persistence*)
+      case "$*" in *--strict-mcp-config*"--model haiku"*) ;; *) exit 37;; esac
+      input=$(cat)
+      case "$input" in *codex-only*|*+updated*) exit 38;; *+claude-only*) ;; *) exit 39;; esac
+      echo '{"subject":"Add Claude fixture"}'
+      exit 0;;
     *--dashboard-room-mcp*)
       input=$(cat)
       case "$*" in *notes-hook*) exit 6;; esac
@@ -129,6 +138,11 @@ cat > "$root/bin/codex" <<'MOCK'
 if [ "$1" = "exec" ]; then
   prompt=$(cat)
   case "$prompt" in
+    *"Git commit subject"*)
+      case "$*" in *"--sandbox read-only"*--ephemeral*"--model gpt-6-luna"*) ;; *) exit 37;; esac
+      case "$prompt" in *claude-only*|*+updated*) exit 38;; *+codex-only*) ;; *) exit 39;; esac
+      echo '{"subject":"Add Codex fixture"}'
+      exit 0;;
     *"You are this project's Main handling"*)
       final=
       while [ "$#" -gt 0 ]; do
@@ -235,7 +249,7 @@ print("Terminal IME preedit, repeated commits, cancellation and paste passed")
 PYTHON
 test "$(git -C "$root/test project" branch --show-current)" = main
 test "$(git -C "$root/test project-review" branch --show-current)" = review
-test "$(git -C "$root/test project" log -1 --format=%s)" = "Smoke commit"
+test "$(git -C "$root/test project" log -3 --format=%s)" = $'Smoke commit\nAdd Claude fixture\nAdd Codex fixture'
 test ! -e "$root/test project/isolated.txt"
 test "$(cat "$root/claude-room-launch")" = $'new\nresume\nresume\nnew\nresume'
 test "$(find "$root/data/agent-dashboard/rooms/1/worktrees" -name isolated.txt | wc -l)" -eq 2

@@ -214,7 +214,7 @@ impl Store {
         if due && !projects.is_empty() {
             let reports = projects
                 .iter()
-                .map(|p| (p.id, report(p, !crate::room::exists(&self.0, p.id))))
+                .map(|p| (p.id, report(&self.0, p, !crate::room::exists(&self.0, p.id))))
                 .collect::<Vec<_>>();
             self.edit(|b| {
                 for (id, summary) in reports {
@@ -533,12 +533,17 @@ fn check_path(p: &Project) -> Result<()> {
     }
     Ok(())
 }
-fn report(p: &Project, legacy_notes: bool) -> String {
+fn report(root: &Path, p: &Project, legacy_notes: bool) -> String {
     if let Err(e) = check_path(p) {
         return e;
     }
+    let dir = match crate::room::workspace::report_dir(root, p.id, &p.path) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return "Folder mode · Git disabled".into(),
+        Err(reason) => return format!("Git unavailable · {reason}"),
+    };
     let mut result = match crate::git::git(
-        &p.path,
+        &dir,
         &[
             "status",
             "--short",
@@ -558,7 +563,7 @@ fn report(p: &Project, legacy_notes: bool) -> String {
             .collect(),
         Err(_) => String::from("No Git status available"),
     };
-    if let Ok(commit) = crate::git::git(&p.path, &["log", "-1", "--format=%h %cI", "--", "."]) {
+    if let Ok(commit) = crate::git::git(&dir, &["log", "-1", "--format=%h %cI", "--", "."]) {
         if !commit.trim().is_empty() {
             result.push_str(&format!("\nLatest commit · {}", commit.trim()));
         }

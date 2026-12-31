@@ -115,33 +115,6 @@ fn end_session(key: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn notify_waiting(status: String, name: Option<String>) {
-    let text = match status.as_str() {
-        "Completed" => "A turn finished.",
-        "Report" => "A scheduled project report is ready.",
-        "ScheduleError" => "A scheduled check stopped. Review project activity.",
-        "Decision" => "Main Agent needs a project decision.",
-        "Error" | "Failed" => "A session encountered an error.",
-        "Permission" => "A session needs approval.",
-        _ => "A session needs your input.",
-    };
-    let title = name
-        .map(|s| {
-            s.chars()
-                .filter(|c| !c.is_control())
-                .take(80)
-                .collect::<String>()
-        })
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "Agent Dashboard".into());
-    std::thread::spawn(move || {
-        let _ = std::process::Command::new("notify-send")
-            .args(["--", &title, text])
-            .status();
-    });
-}
-
 #[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Provider {
@@ -491,12 +464,12 @@ fn main() {
             git::git_show,
             git::git_stage,
             git::git_commit,
+            git::auto_commit::git_auto_commit,
             overview::overview,
             history::session_titles,
             history::last_request,
             running,
             end_session,
-            notify_waiting,
             choose_project,
             start,
             input,

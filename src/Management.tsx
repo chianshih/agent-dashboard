@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { load, type Profile } from "./Agents";
-import { ProjectRoom, room, type RoomView, type WorkerTab } from "./ProjectRoom";
+import {
+  ProjectRoom,
+  room,
+  type RoomView,
+  type WorkerTab,
+} from "./ProjectRoom";
 
 type Project = {
   id: number;
@@ -38,6 +43,15 @@ const describe = (p: Profile) =>
   [p.provider, p.model || "default model", p.effort || "default effort"].join(
     " · ",
   );
+const pages = [
+  "Missions",
+  "Workspace",
+  "Memory",
+  "Automation",
+  "Reports",
+  "Settings",
+] as const;
+export type ProjectPage = (typeof pages)[number];
 const name = (path: string) => path.split("/").pop() || path;
 function request<T>(action: string, args: object = {}) {
   return invoke<T>("manage_projects", { action, args });
@@ -239,16 +253,14 @@ export function Management({
   forgetMain,
   selectWorker,
   settings,
-  alerts,
   ready,
   request: opened,
 }: {
-  request: number;
+  request?: { project: number };
   forgetMain: (project: number) => void;
   start: (view: RoomView, profile: Profile) => void;
   selectWorker: (worker: WorkerTab) => void;
   settings: () => void;
-  alerts: boolean;
   ready: boolean;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
@@ -260,42 +272,81 @@ export function Management({
     room_inbox: [],
   });
   useEffect(() => {
-    if (opened && !modal.current?.open) modal.current?.showModal();
+    if (opened) {
+      setSelected(opened.project);
+      setPage("Missions");
+      if (!modal.current?.open) show();
+    }
   }, [opened]);
   const [error, setError] = useState("");
   const [roomViews, setRoomViews] = useState<Record<number, RoomView>>({});
   const [roomOpening, setRoomOpening] = useState<number>();
-  const roomIds = Object.keys(roomViews).join(",");
+  const [visible, setVisible] = useState(false);
+  const [selected, setSelected] = useState<number>();
+  const [remove, setRemove] = useState<number>();
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState<ProjectPage>("Missions");
+  const [unconfigured, setUnconfigured] = useState<number>();
+  const [roomError, setRoomError] = useState("");
+  const p = board.projects.find((p) => p.id === selected) ?? board.projects[0];
+  const currentId = p?.id;
+  const content = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!roomIds) return;
+    setPage("Missions");
+  }, [currentId]);
+  useEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+    setRemove(undefined);
+  }, [page, currentId]);
+  useEffect(() => {
+    if (!visible || currentId === undefined) return;
+    const id = currentId;
     let disposed = false;
     let timer = 0;
-    async function refreshRooms() {
-      const ids = roomIds.split(",").map(Number);
-      const results = await Promise.allSettled(ids.map((id) => room<RoomView>(id,"view")));
-      if (disposed) return;
-      setRoomViews((current) => {
-        const next = { ...current };
-        results.forEach((result, index) => {
-          if (result.status === "fulfilled" && next[ids[index]])
-            next[ids[index]] = result.value;
-        });
-        return next;
-      });
-      timer = window.setTimeout(refreshRooms,1000);
+    setRoomError("");
+    async function refreshRoom() {
+      try {
+        const view = await room<RoomView>(id, "view");
+        if (disposed) return;
+        setRoomViews({ [id]: view });
+        setUnconfigured(undefined);
+        setRoomError("");
+      } catch (e) {
+        if (disposed) return;
+        if (String(e).includes("Project Main has not been set up")) {
+          setUnconfigured(id);
+          return;
+        }
+        setRoomError(String(e));
+      }
+      timer = window.setTimeout(refreshRoom, 1500);
     }
-    void refreshRooms();
-    return () => { disposed = true; clearTimeout(timer); };
-  }, [roomIds]);
+    void refreshRoom();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [visible, currentId, unconfigured === currentId]);
   const [answers, setAnswers] = useState<Record<number, string>>({});
-  const [remove, setRemove] = useState<number>();
   const [busy, setBusy] = useState<number[]>([]);
   const previous = useRef<Set<string> | undefined>(undefined);
+  const [reportUpdates, setReportUpdates] = useState<number[]>([]);
+  useEffect(() => {
+    if (
+      visible &&
+      page === "Reports" &&
+      currentId &&
+      reportUpdates.includes(currentId)
+    )
+      setReportUpdates((ids) => ids.filter((id) => id !== currentId));
+  }, [visible, page, currentId, reportUpdates]);
   const revision = useRef(0);
   const profiles = load();
   useEffect(() => {
-    void invoke("room_worker_default", { profile: load().project, initialize: true })
-      .catch((e) => setError(String(e)));
+    void invoke("room_worker_default", {
+      profile: load().project,
+      initialize: true,
+    }).catch((e) => setError(String(e)));
   }, []);
   const queue = board.jobs.filter(pending);
   const proposals = queue.filter((j) => j.state === "proposal");
@@ -307,10 +358,15 @@ export function Management({
     const id = ++revision.current;
     try {
       const data = await request<Board>(action, args);
-      if (action === "remove" && "project" in args && typeof args.project === "number") {
+      if (
+        action === "remove" &&
+        "project" in args &&
+        typeof args.project === "number"
+      ) {
         const project = args.project;
         forgetMain(project);
         setRemove(undefined);
+        setSelected((id) => (id === project ? undefined : id));
         setRoomViews((current) => {
           const next = { ...current };
           delete next[project];
@@ -318,26 +374,29 @@ export function Management({
         });
       }
       if (id !== revision.current) return;
+      const reports = data.jobs.filter(
+        (j) =>
+          j.scheduled &&
+          ["failed", "interrupted", "done", "reported"].includes(j.state),
+      );
       const seen = previous.current;
-      if (alerts && seen) {
-        const changes = data.jobs.filter((j) => !seen.has(j.id + j.state));
-        const status = changes.some(pending) || data.room_inbox.some((item) => !seen.has(item.id + item.state))
-          ? "Decision"
-          : changes.some(
-                (j) =>
-                  j.scheduled && ["failed", "interrupted"].includes(j.state),
-              )
-            ? "ScheduleError"
-            : changes.some(
-                  (j) => j.scheduled && ["done", "reported"].includes(j.state),
-                )
-              ? "Report"
-              : null;
-        if (status)
-          void invoke("notify_waiting", { status }).catch(console.warn);
+      if (seen) {
+        const changed = reports.filter((j) => !seen.has(j.id + j.state));
+        setReportUpdates((ids) =>
+          [...new Set([...ids, ...changed.map((j) => j.project)])].filter(
+            (id) => data.projects.some((project) => project.id === id),
+          ),
+        );
       }
-      previous.current = new Set([...data.jobs.map((j) => j.id + j.state), ...data.room_inbox.map((item) => item.id + item.state)]);
+      previous.current = new Set(reports.map((j) => j.id + j.state));
       setBoard(data);
+      if (action === "add" && "path" in args) {
+        setQuery("");
+        setSelected(
+          data.projects.find((p) => p.path === args.path)?.id ??
+            data.projects.at(-1)?.id,
+        );
+      }
       if (action !== "poll") setError("");
     } catch (e) {
       setError(String(e));
@@ -347,7 +406,7 @@ export function Management({
     void update();
     const timer = setInterval(() => void update(), 4000);
     return () => clearInterval(timer);
-  }, [alerts]);
+  }, []);
   async function add() {
     try {
       const path = await invoke<string | null>("choose_project");
@@ -386,7 +445,8 @@ export function Management({
       let view: RoomView;
       try {
         view = await updateRoom(project.id, "view", {});
-      } catch {
+      } catch (e) {
+        if (!String(e).includes("Project Main has not been set up")) throw e;
         if (!profiles.main.model) {
           modal.current?.close();
           settings();
@@ -403,26 +463,33 @@ export function Management({
       setRoomOpening(undefined);
     }
   }
-  async function showRoom(project: Project) {
-    setError("");
+  async function initialize(project: Project) {
+    if (!profiles.main.model) {
+      modal.current?.close();
+      settings();
+      return;
+    }
+    setRoomOpening(project.id);
     try {
-      if (roomViews[project.id]) {
-        setRoomViews((current) => {
-          const next = { ...current };
-          delete next[project.id];
-          return next;
-        });
-      } else {
-        await updateRoom(project.id, "view", {});
-      }
+      await updateRoom(project.id, "setup", { main: profiles.main });
+      setUnconfigured(undefined);
+      setError("");
     } catch (e) {
       setError(String(e));
+    } finally {
+      setRoomOpening(undefined);
     }
   }
   function show() {
+    setVisible(true);
     modal.current?.showModal();
     void update("refresh");
   }
+  const waiting = (id: number) =>
+    [...queue, ...board.room_inbox].filter((j) => j.project === id).length;
+  const matches = board.projects.filter((p) =>
+    p.path.toLowerCase().includes(query.trim().toLowerCase()),
+  );
   function job(j: Job) {
     const project = board.projects.find((p) => p.id === j.project);
     return (
@@ -487,177 +554,345 @@ export function Management({
     <>
       <button className="action" title="Projects and decisions" onClick={show}>
         <span>☷</span>Projects & decisions
-        <kbd className={queue.length + board.room_inbox.length ? "pending" : ""}>
+        <kbd
+          className={
+            queue.length + board.room_inbox.length || reportUpdates.length
+              ? "pending"
+              : ""
+          }
+        >
           {error
             ? "!"
             : queue.length + board.room_inbox.length
               ? queue.length + board.room_inbox.length + " waiting"
-              : running.length
-                ? running.length + " active"
-                : board.projects.length}
+              : reportUpdates.length
+                ? reportUpdates.length + " updated"
+                : running.length
+                  ? running.length + " active"
+                  : board.projects.length}
         </kbd>
       </button>
       <dialog
         ref={modal}
         className="management"
+        onClose={() => {
+          setVisible(false);
+          setRemove(undefined);
+          setQuery("");
+        }}
         aria-label="Projects and decisions"
       >
-        <div className="row">
-          <h2>Projects & decisions</h2>
-          <button onClick={() => modal.current?.close()}>Close</button>
+        <div className="projectBar">
+          <h2>Projects</h2>
+          <small>
+            {board.projects.length}{" "}
+            {board.projects.length === 1 ? "folder" : "folders"}
+          </small>
+          <button
+            aria-label="Close projects"
+            onClick={() => modal.current?.close()}
+          >
+            ×
+          </button>
         </div>
-        <p>In chat mode, asking Main to create a report, investigate, implement, review or test can start paid mission agents immediately. Simple questions and planning stay in chat.</p>
-        <button onClick={() => { modal.current?.close(); settings(); }}>Agent settings</button>
-        {error && <p role="alert">{error}</p>}
-        {board.room_inbox.filter((item) => !roomViews[item.project]).map((item) => {
-          const p = board.projects.find((project) => project.id === item.project);
-          return p && (
-            <div className="row roomItem" key={item.id}>
-              <button onClick={() => showRoom(p)}>{name(p.path)} · {item.state}</button>
-              <span title={item.task}>{item.task}</span>
-            </div>
-          );
-        })}
-        {!!(queue.length + running.length) && (
-          <>
-            <h3>Needs attention & active work</h3>
-            {proposals.length > 0 && (
-              <p className="pending">
-                Review proposed goals under Managed folders.
-              </p>
-            )}
-            {queue.filter((j) => j.state !== "proposal").map(job)}
-            {running.map(job)}
-            <p>
-              Open legacy requests hold the next scheduled check for that project.
-            </p>
-          </>
-        )}
-        <div className="row">
-          <h3>Managed folders · {board.projects.length}</h3>
-          <button onClick={add}>Add project</button>
-        </div>
-        <p>
-          New projects use {describe(profiles.project)}
-          {profiles.memory ? " with legacy notes enabled" : ""}. Task text,
-          results and project summaries may reach both providers.
-        </p>
-        {board.projects.map((p) => (
-          <div className="managed" key={p.id}>
-            <div className="row">
-              <strong>{p.path}</strong>
-              <button className="primary" disabled={!ready || roomOpening === p.id}
-                onClick={() => launch(p)}>Open project Main</button>
-              <button onClick={() => showRoom(p)}>{roomViews[p.id] ? "Hide project room" : "Project room"}</button>
-              {(p.auto !== profiles.auto ||
-                p.memory !== profiles.memory ||
-                describe(p.profile) !== describe(profiles.project)) && (
+        {error && <div role="alert">{error}</div>}
+        <div className="projectBrowser">
+          <div className="projectRail">
+            <input
+              type="search"
+              aria-label="Search projects"
+              placeholder="Search projects"
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <div className="projectList">
+              {matches.map((p) => (
                 <button
-                  title="Replace this project’s legacy settings and pause its schedule"
-                  onClick={() =>
-                    update("apply", {
-                      project: p.id,
-                      profile: profiles.project,
-                      auto: profiles.auto,
-                      memory: profiles.memory,
-                    })
-                  }
+                  key={p.id}
+                  title={p.path}
+                  aria-pressed={p.id === currentId}
+                  onClick={() => {
+                    setSelected(p.id);
+                    setPage("Missions");
+                  }}
                 >
-                  Apply legacy defaults & pause schedule
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    aria-hidden="true"
+                  >
+                    <path d="M2 7V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7h20" />
+                  </svg>
+                  <span>
+                    <b>{name(p.path)}</b>
+                    <small>
+                      {p.path.slice(0, -name(p.path).length) || p.path}
+                    </small>
+                  </span>
+                  {reportUpdates.includes(p.id) && (
+                    <em title="New scheduled activity">New</em>
+                  )}
+                  {!!waiting(p.id) && (
+                    <em title="Needs attention">{waiting(p.id)}</em>
+                  )}
                 </button>
-              )}
-              <button onClick={() => setRemove(p.id)}>Remove</button>
+              ))}
+              {!matches.length && query && <p>No matching projects</p>}
             </div>
-            {remove === p.id && (
-              <div className="row">
-                <span>End this project’s Main and forget its tasks and reports? Adding the same folder again starts a new discussion and keeps project memories.</span>
-                <button onClick={() => setRemove(undefined)}>Cancel</button>
+            <button onClick={add}>＋ Add project</button>
+          </div>
+          {!p ? (
+            <div className="projectBlank">
+              <h2>Add your first project</h2>
+              <p>Choose a trusted folder. Git is optional.</p>
+              <button className="primary" onClick={add}>
+                Add project
+              </button>
+            </div>
+          ) : (
+            <div className="managed" key={p.id}>
+              <div className="projectHeading">
+                <div>
+                  <h2>{name(p.path)}</h2>
+                  <small title={p.path}>{p.path}</small>
+                </div>
                 <button
-                  className="danger"
-                  onClick={() => update("remove", { project: p.id })}
+                  className="primary"
+                  disabled={!ready || roomOpening === p.id}
+                  onClick={() => launch(p)}
                 >
-                  Forget
+                  Open Main
                 </button>
               </div>
-            )}
-            <small>
-              #{p.id} · {describe(p.profile)}
-              {p.auto ? " · Legacy schedule may fill defaults" : ""}
-              {p.memory ? " · Legacy notes" : ""}
-            </small>
-            <label>
-              <input
-                type="checkbox"
-                checked={p.routine}
-                onChange={(e) =>
-                  update("routine", {
-                    project: p.id,
-                    enabled: e.target.checked,
-                  })
-                }
-              />{" "}
-              Allow legacy scheduled tasks without Dashboard review
-            </label>
-            {p.routine && (
-              <small>
-                Delegations can edit files and use paid calls. Native CLI
-                restrictions still apply.
-              </small>
-            )}
-            {roomViews[p.id] && (
-              <ProjectRoom
-                key={p.id}
-                view={roomViews[p.id]}
-                change={async (id, action, args) => { await updateRoom(id, action, args); }}
-                selectWorker={(worker) => { modal.current?.close(); selectWorker(worker); }}
-              />
-            )}
-            <GoalEditor
-              key={
-                p.id +
-                "-" +
-                (proposals.find((j) => j.project === p.id)?.id ?? "")
-              }
-              project={p}
-              main={profiles.main}
-              proposal={proposals.find((j) => j.project === p.id)}
-              blocked={[...queue, ...running, ...board.room_inbox].some((j) => j.project === p.id)}
-              update={update}
-            />
-            <details open>
-              <summary>Latest local report</summary>
-              <pre>{p.report}</pre>
-            </details>
-          </div>
-        ))}
-        <div className="row">
-          <label>
-            Local reports{" "}
-            <select
-              value={board.interval}
-              onChange={(e) =>
-                update("interval", { minutes: Number(e.target.value) })
-              }
-            >
-              <option value={0}>On demand</option>
-              <option value={15}>Every 15 minutes</option>
-              <option value={60}>Hourly</option>
-              <option value={240}>Every 4 hours</option>
-            </select>
-          </label>
-          <button onClick={() => update("refresh")}>Refresh</button>
-          <small>{board.checked ? when(board.checked) : "No report yet"}</small>
+              <div
+                className="projectPages"
+                role="group"
+                aria-label="Project sections"
+              >
+                {pages.map((label) => (
+                  <button
+                    key={label}
+                    aria-pressed={page === label}
+                    onClick={() => setPage(label)}
+                  >
+                    {label}
+                    {label === "Reports" && reportUpdates.includes(p.id) && (
+                      <span className="pending"> •</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              <div className="projectScroll" ref={content}>
+                {page === "Missions" && (
+                  <>
+                    {proposals.some((j) => j.project === p.id) && (
+                      <button
+                        className="pending"
+                        onClick={() => setPage("Automation")}
+                      >
+                        Review proposed schedule →
+                      </button>
+                    )}
+                    {[...queue, ...running]
+                      .filter(
+                        (j) => j.project === p.id && j.state !== "proposal",
+                      )
+                      .map(job)}
+                  </>
+                )}
+                {roomError && <p role="alert">{roomError}</p>}
+                {!roomViews[p.id] &&
+                  page !== "Settings" &&
+                  page !== "Reports" &&
+                  !roomError &&
+                  (unconfigured === p.id ? (
+                    <div className="projectBlank">
+                      <h2>Set up project Main</h2>
+                      <p>
+                        {profiles.main.model
+                          ? describe(profiles.main)
+                          : "Choose a Main model in Agent settings."}
+                      </p>
+                      <button
+                        disabled={roomOpening === p.id}
+                        onClick={() => initialize(p)}
+                      >
+                        {profiles.main.model
+                          ? "Set up without starting"
+                          : "Agent settings"}
+                      </button>
+                    </div>
+                  ) : (
+                    <p>Loading project…</p>
+                  ))}
+                {roomViews[p.id] && (
+                  <ProjectRoom
+                    key={p.id}
+                    view={roomViews[p.id]}
+                    page={page}
+                    visible={visible}
+                    change={async (id, action, args) => {
+                      await updateRoom(id, action, args);
+                      if (action === "workspace") {
+                        window.dispatchEvent(new Event("dashboard-workspace"));
+                        await update("refresh");
+                      }
+                    }}
+                    selectWorker={(worker) => {
+                      modal.current?.close();
+                      selectWorker(worker);
+                    }}
+                  />
+                )}
+                <div hidden={page !== "Automation"}>
+                  <h3>Scheduled checks</h3>
+                  <GoalEditor
+                    key={
+                      p.id +
+                      "-" +
+                      (proposals.find((j) => j.project === p.id)?.id ?? "")
+                    }
+                    project={p}
+                    main={profiles.main}
+                    proposal={proposals.find((j) => j.project === p.id)}
+                    blocked={[...queue, ...running, ...board.room_inbox].some(
+                      (j) => j.project === p.id,
+                    )}
+                    update={update}
+                  />
+                  <small>
+                    #{p.id} · {describe(p.profile)}
+                    {p.auto ? " · Legacy schedule may fill defaults" : ""}
+                    {p.memory ? " · Legacy notes" : ""}
+                  </small>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={p.routine}
+                      onChange={(e) =>
+                        update("routine", {
+                          project: p.id,
+                          enabled: e.target.checked,
+                        })
+                      }
+                    />{" "}
+                    Allow legacy scheduled tasks without Dashboard review
+                  </label>
+                  {p.routine && (
+                    <small>
+                      Delegations can edit files and use paid calls. Native CLI
+                      restrictions still apply.
+                    </small>
+                  )}
+                  {(p.auto !== profiles.auto ||
+                    p.memory !== profiles.memory ||
+                    describe(p.profile) !== describe(profiles.project)) && (
+                    <button
+                      title="Replace this project’s legacy settings and pause its schedule"
+                      onClick={() =>
+                        update("apply", {
+                          project: p.id,
+                          profile: profiles.project,
+                          auto: profiles.auto,
+                          memory: profiles.memory,
+                        })
+                      }
+                    >
+                      Apply legacy defaults & pause schedule
+                    </button>
+                  )}
+                </div>
+                {page === "Settings" && (
+                  <>
+                    <h3>Agent defaults</h3>
+                    <p>
+                      New projects use {describe(profiles.project)}. Task text,
+                      results and summaries may reach both providers.
+                    </p>
+                    <button
+                      onClick={() => {
+                        modal.current?.close();
+                        settings();
+                      }}
+                    >
+                      Agent settings
+                    </button>
+                    <h3>Remove project</h3>
+                    <p>
+                      Close project sessions and forget tasks and reports. Files
+                      and project memories stay on disk.
+                    </p>
+                    {remove !== p.id && (
+                      <button onClick={() => setRemove(p.id)}>Remove</button>
+                    )}
+                    {remove === p.id && (
+                      <div className="row">
+                        <span>
+                          End this project’s Main and forget its tasks and
+                          reports? Adding the same folder again starts a new
+                          discussion and keeps project memories.
+                        </span>
+                        <button onClick={() => setRemove(undefined)}>
+                          Cancel
+                        </button>
+                        <button
+                          className="danger"
+                          onClick={() => update("remove", { project: p.id })}
+                        >
+                          Forget
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+                {page === "Reports" && (
+                  <>
+                    <h3>Latest local report</h3>
+                    <pre>{p.report || "No report yet."}</pre>
+                    <div className="row">
+                      <label>
+                        All projects{" "}
+                        <select
+                          value={board.interval}
+                          onChange={(e) =>
+                            update("interval", {
+                              minutes: Number(e.target.value),
+                            })
+                          }
+                        >
+                          <option value={0}>On demand</option>
+                          <option value={15}>Every 15 minutes</option>
+                          <option value={60}>Hourly</option>
+                          <option value={240}>Every 4 hours</option>
+                        </select>
+                      </label>
+                      <button onClick={() => update("refresh")}>Refresh</button>
+                      <small>
+                        {board.checked ? when(board.checked) : "No report yet"}
+                      </small>
+                    </div>
+                    <p>
+                      Local reports read Git and optional STATUS.md while
+                      Dashboard is open. Only the separate Main Agent schedules
+                      use model calls.
+                    </p>
+                    {history.some((j) => j.project === p.id) && (
+                      <>
+                        <h3>Activity</h3>
+                        {history.filter((j) => j.project === p.id).map(job)}
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </div>
-        <p>
-          Local reports read Git and optional STATUS.md while Dashboard is open.
-          Only the separate Main Agent schedules use model calls.
-        </p>
-        {history.length > 0 && (
-          <details>
-            <summary>Activity · {history.length}</summary>
-            {history.map(job)}
-          </details>
-        )}
       </dialog>
     </>
   );

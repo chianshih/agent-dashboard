@@ -118,7 +118,7 @@ def package(temp):
     libraries = next(line.split("=", 1)[1] for line in deps.splitlines() if line.startswith("shlibs:Depends="))
     # unixepoch() and tmux client capabilities are runtime requirements.
     dependencies = [dep for dep in libraries.split(", ") if not dep.startswith("libsqlite3-0 ")]
-    dependencies += ["libsqlite3-0 (>= 3.38)", "tmux (>= 3.4)", "git", "coreutils", "libnotify-bin"]
+    dependencies += ["libsqlite3-0 (>= 3.38)", "tmux (>= 3.4)", "git", "coreutils"]
     (control / "control").write_text(f"""Package: {APP}
 Version: {VERSION}
 Section: devel

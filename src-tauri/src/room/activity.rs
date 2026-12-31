@@ -129,7 +129,7 @@ impl Room {
         if matches!(
             field(&job, "state"),
             "failed" | "interrupted" | "review_failed"
-        ) && !field(&job, "base").is_empty()
+        ) && job["base"] != FOLDER && !field(&job, "base").is_empty()
             && field(&job, "source").is_empty()
         {
             let dir = self.worktree(id);

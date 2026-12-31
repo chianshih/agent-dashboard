@@ -48,10 +48,14 @@ impl Room {
         {
             return Err("Wait for the worker and Main review to finish.".into());
         }
-        let cwd = self.worktree(id);
+        let direct = job["base"] == FOLDER;
+        if direct && self.workspace()?["mode"] != FOLDER {
+            return Err("Switch back to Folder mode to resume this mission.".into());
+        }
+        let cwd = self.job_dir(job);
         if !cwd.is_dir()
             || fs::canonicalize(&cwd).map_err(error)? != cwd
-            || !cwd.join(".git").is_file()
+            || (!direct && !cwd.join(".git").is_file())
         {
             return Err("The worker worktree is unavailable.".into());
         }
@@ -59,8 +63,8 @@ impl Room {
         let thread = self
             .chat_id(id, profile.provider)
             .ok_or("No saved native worker session was found.")?;
-        let read_only = matches!(field(job, "role"), "review" | "research" | "simple");
-        let guide = "Continue this worker conversation with the user in the isolated worktree. Answer normally. The automated assignment ended. Do not submit a structured result, use expired Dashboard tools, or delegate.";
+        let read_only = workspace::read_only(field(job, "role"));
+        let guide = "Continue this worker conversation with the user in this workspace. Answer normally. The automated assignment ended. Do not submit a structured result, use expired Dashboard tools, or delegate.";
         let mut args: Vec<String> = match profile.provider {
             Provider::Claude => {
                 if !crate::history::has_transcript(&thread) {

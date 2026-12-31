@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Profile } from "./Agents";
 import type { Repo } from "./GitPanel";
-import { activeStates, room, stateName, workerName, type Handoff, type WorkerTab } from "./ProjectRoom";
+import { MissionEditor, activeStates, room, stateName, workerName, type Handoff, type WorkerTab } from "./ProjectRoom";
 
 const icons: Record<string, string> = {
   simple: "M5 5h14M5 12h14M5 19h8",
@@ -45,10 +45,11 @@ function Status({ state }: { state: string }) {
   return <small className="missionStatus" data-state={state}><i />{stateName(state)}</small>;
 }
 
-export function WorkerTree({ items, selected, select, chatTab }: {
+export function WorkerTree({ items, selected, select, chatTab, contextMenu }: {
   items: WorkerTab[];
   selected?: string;
   select: (item: WorkerTab) => void;
+  contextMenu: (event: React.MouseEvent, item: WorkerTab) => void;
   chatTab: (id: string) => ReactNode;
 }) {
   const [folded, setFolded] = useState(false);
@@ -70,7 +71,7 @@ export function WorkerTree({ items, selected, select, chatTab }: {
       <ul className="workerTree" aria-label={parent ? "Follow-up missions" : "Delegated missions"}>
         {children.map((item) => (
           <li key={item.id}>
-            <button className="workerItem" data-role={item.role}
+            <button onContextMenu={event => contextMenu(event, item)} className="workerItem" data-role={item.role}
               title={item.task + (item.preview ? "\n\n" + item.preview : "")}
               aria-pressed={selected === item.id} onClick={() => select(item)}>
               <span className="missionHeading">
@@ -163,11 +164,13 @@ function Evidence({ text }: {text: string}) {
   return <details className="missionBox"><summary>Evidence</summary><pre>{content}</pre></details>;
 }
 
-export function WorkerPane({ worker, chat }: {
+export function WorkerPane({ worker, chat, review }: {
+  review: () => void;
   worker: WorkerTab;
   chat: (profile: Profile, worktree: string) => void;
 }) {
   const [revision, reload] = useState(0);
+  const [copying, setCopying] = useState(false);
   const [work, setWork] = useState<Handoff>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -216,12 +219,21 @@ export function WorkerPane({ worker, chat }: {
           <div><small>Model</small><b title={work.native_model || profileOf(work).model}>{modelName(work, work.native_model)}</b></div>
           <div><small>Elapsed</small><b>{elapsed(work)}</b></div>
           <div><small>Created</small><b title={new Date(work.created * 1000).toLocaleString()}>{clock(work.created)}</b></div>
-          <div><small>Delegated by</small><b>{work.parent ? "Follow-up · " + work.parent.slice(0, 8) : "Main"}</b></div>
+          <div><small>Delegated by</small><b>{work.parent ? "Follow-up · " + work.parent.slice(0, 8) : work.events?.some(e => e.kind === "created_in_dashboard") ? "You" : "Main"}</b></div>
         </div>
         <div className="missionColumns">
           <div>
             <div className="missionBox">
-              <h3>Assignment</h3>
+              <div className="missionIntro">
+                <h3>Assignment</h3>
+                <button onClick={() => setCopying(true)}>Edit a copy</button>
+              </div>
+              <small>This run keeps its original instructions. A copy starts a separate mission after approval.</small>
+              {copying && <MissionEditor draft={{mode:"copy", job:work}} cancel={() => setCopying(false)}
+                save={async (action,args) => {
+                  await room(worker.project, action, args);
+                  review();
+                }}/>}
               {work.task.length > 320 ? <details><summary>{work.task.split("\n")[0].slice(0, 160)}…</summary><pre>{work.task}</pre></details> : <pre>{work.task}</pre>}
               <details><summary>Acceptance checks</summary><pre>{work.acceptance}</pre></details>
             </div>
@@ -234,7 +246,12 @@ export function WorkerPane({ worker, chat }: {
             {result && <div className="missionBox"><h3>{work.state === "failed" ? "Run error" : "Result"}</h3><pre>{result}</pre></div>}
             {verdict && <div className="missionBox"><h3>Main review</h3><pre>{verdict}</pre></div>}
             {work.answer && <div className="missionBox"><h3>Decision</h3><pre>{work.answer}</pre></div>}
-            {work.worktree && work.state !== "queued" && <MissionFiles path={work.worktree}
+            {work.base === "folder" && <div className="missionBox">
+              <h3>Folder mode · live files</h3>
+              <p>This mission uses the project folder directly. Changes may already be present even if the mission failed.</p>
+              <code>{work.worktree}</code>
+            </div>}
+            {work.base !== "folder" && work.worktree && work.state !== "queued" && <MissionFiles path={work.worktree}
               work={work} project={worker.project} reload={() => reload((n) => n + 1)}/>}
             {work.evidence && <Evidence text={work.evidence}/>}
           </div>
@@ -255,9 +272,10 @@ export function WorkerPane({ worker, chat }: {
             </div>
             <div className="missionBox">
               <h3>Workspace</h3>
-              <small>Base revision</small><code title={work.base}>{work.base.slice(0, 12)}</code>
+              {work.base === "folder" ? <small>Folder mode · direct edits</small> :
+                <><small>Base revision</small><code title={work.base}>{work.base.slice(0, 12)}</code></>}
               {work.source && <><small>Source handoff</small><code>{work.source.slice(0, 8)}</code></>}
-              {work.worktree && <><small>Worktree</small><code>{work.worktree}</code></>}
+              {work.worktree && <><small>{work.base === "folder" ? "Project folder" : "Worktree"}</small><code>{work.worktree}</code></>}
               {!!work.excludes_changes && <p>Local changes were excluded at dispatch.</p>}
             </div>
           </div>

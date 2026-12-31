@@ -8,6 +8,30 @@ async function until(test) {
   }
   throw Error("Timeout: " + test);
 }
+async function detachFromMenu(button) {
+  button.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,cancelable:true}));
+  await until(() => q(".tabMenu[open] button:nth-child(2)")?.innerText === "Detach");
+  q(".tabMenu button:nth-child(2)").click();
+  await until(() => !q(".tabMenu[open]"));
+}
+function setText(area, value) {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(area, value);
+  area.dispatchEvent(new Event("input", {bubbles:true}));
+}
+async function selectProject(index) {
+  const row = () => document.querySelectorAll(".projectList button")[index];
+  await until(row);
+  row().click();
+  await until(() => q(".projectHeading small")?.textContent === row()?.title);
+}
+async function projectPage(label) {
+  const button = () => [...document.querySelectorAll(".projectPages button")].find(b => b.firstChild?.textContent === label);
+  await until(button);
+  button().click();
+  await until(() => button()?.getAttribute("aria-pressed") === "true");
+  const panel = q(".projectScroll");
+  if (panel.scrollWidth > panel.clientWidth + 1) throw Error("Project page overflow: " + label);
+}
 async function signal(file) {
   q(".dockbar button").click();
   await until(() => q(".shellPane .xterm-rows")?.innerText.trim());
@@ -130,11 +154,12 @@ async function test() {
     // folder with one detached Main, one visible CLI and a docked shell.
     const runningKeys = () => window.__TAURI_INTERNALS__.invoke("running");
     const original = (await runningKeys()).sort();
-    document.querySelectorAll(".management .managed")[1].querySelector(".primary").click();
+    await selectProject(1);
+    q(".projectHeading .primary").click();
     await until(() => q(".claudePane:not([hidden]) .xterm-rows")?.innerText.includes("Main resumed"));
     const reviewFolder = () => q('.project [title$="test project-review"]')?.closest(".project");
     await until(reviewFolder);
-    q('nav .tab button[aria-pressed="true"]').closest(".tab").querySelector(".hideTab").click();
+    await detachFromMenu(reviewFolder().querySelector(".item"));
     await until(() => !reviewFolder().querySelector(".item"));
     reviewFolder().querySelector('[title="New session in this project"]').click();
     await until(() => q(".claudePane:not([hidden]) .xterm-rows")?.innerText.includes("fixture")
@@ -176,6 +201,17 @@ async function test() {
   q(".fileName").click();
   await until(() => q(".patch pre")?.textContent.includes("+updated"));
   if (!q(".patch .added")?.dataset.new) throw Error("Missing line numbers");
+  if (!q(".autoCommit button").disabled) throw Error("Auto Commit enabled without staged files");
+  for (const provider of ["codex", "claude"]) {
+    const title = provider === "codex" ? "Add Codex fixture" : "Add Claude fixture";
+    q('[aria-label="Stage z-' + provider + '"]').click();
+    await until(() => q('[aria-label="Unstage z-' + provider + '"]') && !q(".autoCommit button").disabled);
+    choose(q(".autoCommit select"), provider);
+    await until(() => localStorage.getItem("gitCommitProvider") === provider);
+    q(".autoCommit button").click();
+    await until(() => q(".gitPanel [role=status]")?.textContent.includes(title));
+    await until(() => !q('[aria-label="Unstage z-' + provider + '"]'));
+  }
   q(".fileRow .stageButton").click();
   await until(() => q(".groupHead")?.textContent.includes("Staged"));
   await until(() => !q(".commitBox textarea").disabled);
@@ -293,7 +329,14 @@ async function test() {
   await wait(100);
   q("dialog[open] .recent").click();
   await until(() => q(".panes.stack"));
+  const attachedPane = document.querySelectorAll(".panes .claudePane")[1];
   q("nav .tab:last-child .hideTab").click();
+  const hidden = () => [...document.querySelectorAll(".project .item")].find(btn => btn.textContent.includes("Hidden"));
+  await until(hidden);
+  if (!attachedPane?.isConnected || q(".panes.stack")) throw Error("Hide detached a terminal or left it visible in split");
+  hidden().click();
+  await until(() => q(".panes.stack"));
+  await detachFromMenu(q("nav .tab:last-child button"));
   await until(() => q(".tree .row button")?.innerText.includes("Reattach"));
   q(".tree .row button").click();
   await until(
@@ -341,18 +384,68 @@ async function test() {
   const review = board.projects[1];
   await checkClaudeRoomResume(review.id, review.path);
   q("[title='Projects and decisions']").click();
-  const reviewRow = () => document.querySelectorAll(".management .managed")[1];
-  await until(() => reviewRow()?.querySelector(".primary"));
-  reviewRow().querySelector(".primary").click();
+  await selectProject(1);
+  const search = q(".projectRail input");
+  const filterProjects = (text) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, text);
+    search.dispatchEvent(new Event("input", {bubbles:true}));
+  };
+  filterProjects("REVIEW");
+  await until(() => document.querySelectorAll(".projectList button").length === 1 && q(".projectList button").title === review.path);
+  filterProjects("");
+  await until(() => document.querySelectorAll(".projectList button").length === 2);
+  const reviewRow = () => q(".management .managed");
+  await projectPage("Memory");
+  await until(() => q(".sharedProgress"));
+  await projectPage("Reports");
+  await projectPage("Workspace");
+  const workspace = () => reviewRow().querySelector(".workspaceSettings");
+  await until(() => workspace()?.offsetWidth);
+  choose(workspace().querySelector("select"), "folder");
+  await until(() => workspace().textContent.includes("Git off"));
+  await projectPage("Missions");
+  await projectPage("Workspace");
+  if (workspace().querySelector("select").value !== "folder") throw Error("Lost workspace draft");
+  [...workspace().querySelectorAll("button")].find(b => b.textContent === "Git off").click();
+  await until(() => !workspace().querySelector("input").value && !workspace().querySelector(".primary").disabled);
+  workspace().querySelector(".primary").click();
+  await until(() => workspace().querySelector(".savedWorkspace").textContent.includes("Git off"));
+  if (await window.__TAURI_INTERNALS__.invoke("git_status", {path:review.path}))
+    throw Error("Disabled Git panel still returned a repository");
+  choose(workspace().querySelector("select"), "git");
+  [...workspace().querySelectorAll("button")].find(b => b.textContent === "Use main folder").click();
+  await until(() => workspace().querySelector("input").value === review.path && !workspace().querySelector(".primary").disabled);
+  workspace().querySelector(".primary").click();
+  await until(() => workspace().querySelector(".savedWorkspace").textContent.includes("Git worktree"));
+  await projectPage("Missions");
+  await until(() => !workspace().offsetWidth);
+  q(".management .missionIntro button").click();
+  await until(() => q(".missionEditor[open]"));
+  setText(q(".missionEditor textarea"), "Fixture draft");
+  setText(document.querySelectorAll(".missionEditor textarea")[1], "Check the result");
+  await until(() => !q(".missionEditor .primary").disabled);
+  q(".missionEditor .primary").click();
+  await until(() => q(".management .assignment")?.textContent.includes("Fixture draft"));
+  q(".management .assignment button").click();
+  await until(() => q(".missionEditor[open]"));
+  setText(q(".missionEditor textarea"), "Changed fixture draft");
+  await until(() => q(".missionEditor textarea").value === "Changed fixture draft");
+  q(".missionEditor .primary").click();
+  await until(() => q(".management .assignment")?.textContent.includes("Changed fixture draft"));
+  q(".management .assignment button:nth-child(2)").click();
+  await until(() => !q(".management .assignment"));
+  reviewRow().querySelector(".projectHeading .primary").click();
+  await until(() => !q(".management[open]") && q('nav .tab button[aria-pressed="true"]')?.textContent.includes("Main"));
   await until(() => q(".claudePane:not([hidden]) .xterm-rows")?.innerText.includes("Main resumed"));
   const oldMain = () => JSON.parse(localStorage.getItem("workspace")).find(w => w.roomProject === review.id);
   await until(oldMain);
   const key = oldMain().session;
   q("[title='Projects and decisions']").click();
+  await projectPage("Settings");
   [...reviewRow().querySelectorAll("button")].find(b => b.innerText === "Remove").click();
   await until(() => reviewRow()?.querySelector(".danger"));
   reviewRow().querySelector(".danger").click();
-  await until(() => !reviewRow() && !oldMain());
+  await until(() => document.querySelectorAll(".projectList button").length === 1 && !oldMain());
   const { invoke } = window.__TAURI_INTERNALS__;
   if ((await invoke("running")).includes(key)) throw Error("Forgotten Main still running");
   const replaced = await invoke("manage_projects", {
@@ -399,7 +492,24 @@ async function test() {
   [...document.querySelectorAll(".workerTab")].find(t => t.textContent.includes("coding")).querySelector(".hideMission").click();
   await until(() => document.querySelectorAll(".workerTab").length === 1);
   if (!q(".workerActions .primary")) throw Error("Closing another tab changed the active mission");
-  await wait(300);
+  await detachFromMenu(q(".workerTree .workerTree .workerItem"));
+  await until(() => !q(".workerTab") && !q(".workerTree .workerTree"));
+  q(".sidebar button.workspace").click();
+  await until(() => q(".detachedMission button"));
+  q(".detachedMission button").click();
+  await until(() => q(".workerTree .workerTree .workerItem"));
+  await detachFromMenu(q(".workerTab button"));
+  await until(() => !q(".workerTab") && !q(".workerTree .workerTree"));
+  q("[title='Projects and decisions']").click();
+  await projectPage("Missions");
+  const qaRun = () => [...document.querySelectorAll(".missionEntry button:first-child")].find(b => b.textContent.includes("Verify the room fixture"));
+  await until(qaRun);
+  qaRun().click();
+  await until(() => q(".workerActions .primary") && q(".workerTree .workerTree"));
+  q(".workerPane .missionIntro button").click();
+  await until(() => q(".missionEditor[open] textarea")?.value.includes("Verify the room fixture"));
+  q(".missionEditor button[type=button]").click();
+  await until(() => !q(".missionEditor"));
   q(".workerActions .primary").click();
   const chatOutput = () => q(".claudePane:not([hidden]) .xterm-rows")?.innerText;
   await until(() => chatOutput()?.includes("QA chat ready"));
@@ -412,9 +522,10 @@ async function test() {
   await invoke("end_session", {key: chat.session});
   await until(() => q(".workerChat .Ended"));
   q('nav .tab button[aria-pressed="true"]').closest(".tab").querySelector(".hideTab").click();
-  await until(() => !q(".workerChat"));
+  await until(() => q(".workerChat")?.textContent.includes("Hidden"));
   q("[title='Projects and decisions']").click();
   await until(() => q(".management[open] .managed"));
+  await projectPage("Automation");
   const editor = q(".management .managed .schedule");
   editor.querySelector("summary").click();
   const goal = editor.querySelector("textarea");
@@ -428,6 +539,11 @@ async function test() {
   await until(() => editor.textContent.includes("Scheduled review completed"));
   if (!editor.textContent.includes("0 checks left"))
     throw Error("Unexpected check budget");
+  await until(() => q(".projectList button[aria-pressed=true] em[title='New scheduled activity']"));
+  await projectPage("Reports");
+  await until(() => !q(".projectList em[title='New scheduled activity']"));
+  if (!q(".projectScroll").innerText.includes("Scheduled review completed"))
+    throw Error("Scheduled result missing from Reports");
   q(".management button").click();
   q("nav .tab:first-child button").click();
   await wait(200);
@@ -437,7 +553,7 @@ async function test() {
 // Report the failure to the test runner through a temporary shell.
 async function fail(e) {
   const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-  const alert = q("dialog[open] [role=alert]")?.textContent ?? "";
+  const alert = [q("dialog[open] [role=alert]"), q('nav .tab button[aria-pressed="true"]'),q(".claudePane:not([hidden]) footer"),q(".claudePane:not([hidden]) .xterm-rows")].map(el => el?.innerText?.trim()?.slice(0,120)).join(" ");
   document.body.textContent = String(e);
   await invoke("start", {
     launch: { id: 9999, key: "", mode: "shell", path: "/", rows: 20, cols: 80 },

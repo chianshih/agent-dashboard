@@ -246,14 +246,6 @@ button[aria-pressed="true"] {
   border-radius: 0;
   padding-top: 12px;
 }
-.sidebar label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: calc(12px * var(--ui));
-  padding: 6px;
-}
 input[type="checkbox"] {
   accent-color: var(--accent);
 }
@@ -794,9 +786,6 @@ header button[aria-pressed="true"] {
   .sidebar .action kbd {
     display: none;
   }
-  .sidebar label {
-    font-size: calc(11px * var(--ui));
-  }
   .tab kbd {
     display: none;
   }
@@ -1080,7 +1069,6 @@ header button[aria-pressed="true"] {
   margin: 12px 0;
   flex: 1;
 }
-.management .managed,
 .management .assignment {
   margin: 10px 0;
   padding: 14px;
@@ -1258,11 +1246,6 @@ header button[aria-pressed="true"] {
   flex: none;
 }
 
-.projectRoom {
-  display: grid;
-  gap: 0.6rem;
-  margin: 0.75rem 0;
-}
 
 .projectRoom textarea {
   width: 100%;
@@ -1536,3 +1519,215 @@ section.workerPane:not([hidden]) {
 }
 .sharedProgress article div { margin-top: 4px; }
 .sharedProgress .roomItem { margin-top: 6px; }
+.workspaceSettings label { display: grid; gap: 5px; margin: 10px 0; }
+.workspaceSettings input, .workspaceSettings select { width: 100%; min-width: 0; }
+.workspaceSettings .row { flex-wrap: wrap; }
+
+/* Project browser */
+dialog.management[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(1120px, 95vw);
+  height: min(790px, 90vh);
+  max-height: 94vh;
+  padding: 0;
+  overflow: hidden;
+}
+.projectBar, .projectHeading, .projectPages, .missionEntry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.projectBar {
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.management h2 { margin: 0; font-size: 1.28em; }
+.projectBar button {
+  margin-left: auto;
+  font-size: 1.5em;
+  line-height: 1;
+  border: none;
+}
+.projectBrowser {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: clamp(200px, 25%, 285px) minmax(0,1fr);
+}
+.projectRail, .management .managed {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.projectRail {
+  background: #1a1c23;
+  padding: 16px 12px;
+  gap: 14px;
+  border-right: 1px solid var(--line);
+}
+.management .projectRail input { flex: none; width: 100%; }
+.management .projectRoom { background: transparent; }
+.projectList { flex: 1; overflow-y: auto; }
+.projectList button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  border: none;
+  padding: 11px;
+  margin-bottom: 4px;
+}
+.projectList svg, .workspaceSummary, .projectList button[aria-pressed=true] b { color: var(--accent); }
+.projectList svg { flex: none; }
+.projectList span, .projectHeading > div { min-width: 0; flex: 1; }
+.projectList b, .projectList small, .projectHeading h2, .projectHeading small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.projectList small { font-size: .8em; }
+.projectList em {
+  border-radius: 10px;
+  padding: 1px 7px;
+  color: #ffcf9e;
+  background: #543c2b;
+  font: 600 .82em system-ui;
+}
+.projectBlank { text-align: center; margin: auto; padding: 36px 12px; }
+.projectHeading { padding: 22px 24px 16px; }
+.projectHeading small, .savedWorkspace { user-select: text; }
+.projectPages {
+  padding: 0 20px;
+  gap: 2px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.projectPages button {
+  border: 0;
+  border-radius: 0;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 10px;
+}
+.projectPages button[aria-pressed=true] {
+  color: var(--accent);
+  background: none;
+  box-shadow: inset 0 -2px var(--accent);
+}
+.projectScroll {
+  padding: 18px 24px 32px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.projectScroll h3 { margin: 24px 0 10px; }
+.projectScroll h3:first-child { margin-top: 0; }
+.projectScroll form { display: block; }
+.projectScroll select { max-width: 100%; font: inherit; color: inherit; }
+.projectScroll label > select, .projectScroll label > input:not([type=checkbox]) { margin: 4px 6px; }
+.management .workspaceSettings label { display: grid; margin-bottom: 16px; }
+.management .workspaceSettings label > * { margin: 0; }
+.savedWorkspace, .workspaceSummary { display: block; margin-bottom: 6px; }
+.savedWorkspace { margin-top: 16px; }
+.missionEntry { border-top: 1px solid var(--line); padding: 6px 0; }
+.missionEntry button:first-child {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+}
+.missionEntry b, .missionEntry small { text-transform: capitalize; }
+.missionEntry small { margin-left: 12px; }
+.missionEntry .live { color: #84debf; }
+.missionEntry span {
+  display: block;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  margin-top: 4px;
+}
+.missionEntry button + button { color: var(--muted); font-size: .85em; }
+@media (max-width: 820px) {
+  .projectHeading { padding: 12px; }
+  .projectPages { padding: 0 8px; }
+  .projectPages button { padding: 8px 5px; font-size: .84em; }
+  .projectScroll { padding: 12px; }
+}
+.management .row button:first-child { flex: 0 1 auto; }
+.management .row button { white-space: normal; overflow-wrap: anywhere; }
+.management .workspaceSettings .row button { flex: none; max-width: 100%; }
+.management .workspaceSettings .row .primary { margin-left: auto; }
+
+dialog.tabMenu {
+  position: fixed;
+  margin: 0;
+  width: 240px;
+  padding: 6px;
+  box-shadow: 0 8px 26px #0008;
+}
+.tabMenu::backdrop { background: transparent; }
+.tabMenu button, .tabMenu small {
+  display: block;
+  text-align: left;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+}
+.tabMenu small { color: var(--muted); }
+.missionIntro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.missionIntro button { color: var(--accent); border: 1px solid #53728b; }
+.missionIntro + small { color: var(--muted); }
+.missionEditor { width: min(580px, 90vw); max-height: 94vh; }
+.missionEditor h2 { margin: 0; }
+.missionEditor form, .missionEditor label { display: block; }
+.missionEditor textarea, .missionEditor select {
+  display: block;
+  width: 100%;
+  margin: 5px 0 12px;
+  padding: 8px;
+  background: #191b21;
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  resize: vertical;
+}
+.missionEditor .row { justify-content: flex-end; gap: 8px; position: sticky; bottom: 0; background: var(--panel); padding: 6px 0; }
+.missionEditor .row button { float: none; flex: none; }
+@media (max-width: 820px) {
+  .missionEntry { flex-wrap: wrap; gap: 6px; }
+  .missionEntry button:first-child { flex-basis: 100%; }
+}
+@media (max-height: 700px) {
+  .missionEditor { padding: 14px 18px; }
+  .missionEditor textarea { height: 14vh; min-height: 64px; }
+  .missionEditor p { margin: 6px 0; }
+}
+
+.gitPanel[open]:has(.autoCommit) {
+  display: flex;
+  flex-direction: column;
+}
+.gitPanel:has(.autoCommit) > :not(.gitReview) { flex-shrink: 0; }
+.gitPanel:has(.autoCommit) .gitReview { min-height: 150px; }
+.gitPanel > p { margin: 8px 0; }
+.gitPanel .autoCommit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.autoCommit small { color: var(--muted); flex: 1; }
+.gitPanel .autoCommit select { width: auto; font: inherit; }
+.gitPanel .autoConfirm { width: min(470px, 90vw); }
+.gitPanel .autoConfirm .row { gap: 10px; }

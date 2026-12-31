@@ -8,23 +8,39 @@
 
 ## 第一次派工
 
+以下使用新版介面。Prototype 2 的 **Open Main** 叫做 **Open project Main**，自動派工與記憶在 **Project room** 裡。
+
 1. **Agents → Defaults**　選擇帳號可用的模型，按 **Save defaults**。
-2. **Projects & decisions → Add project**　選擇可信任、至少有一次提交的 Git 專案。
-3. **Open project Main**　告訴 Main 你要的成果，例如「幫我整理這週的 Git 提交，寫成一份 Markdown 週報。」
+2. **Projects & decisions → Add project**　選擇可信任的工作目錄。Prototype 2 需要有初始提交的 Git 專案。
+3. **Open Main**　告訴 Main 你要的成果，例如「幫我整理這週的 Git 提交，寫成一份 Markdown 週報。」
 4. **Mission agents**　在左側點選任務，查看進度、產出的檔案和審查結果。
 
-派工可能產生模型費用。想逐次確認，可在 **Project room → Advanced automation** 選擇 **Require Dashboard review**。
+派工可能產生模型費用。想逐次確認，可在 **Automation → Dispatch** 選擇 **Require Dashboard review**。
+
+## 工作目錄與 Git（新版原始碼）
+
+在 **Projects & decisions → 選擇專案 → Workspace** 選擇模式，按 **Save workspace**。
+
+- **Folder mode**　直接修改工作目錄，不建立備份。可選 **Git off**，或用 **Choose repo…** 只顯示某個獨立子 repo。
+- **Git worktree**　以所選 repo 的最新提交建立隔離工作區，修改需自行合併。
+
+例如將整個 `Project/` 設為工作目錄，選 Folder mode，再把 Git 指向 `Project/code/`。Agent 仍可讀取旁邊的文件，Git 面板只列出 `code/` 的異動。這不會移除外層 Git 或清除暫存區。
+
+### Auto Commit
+
+在 **Git → Changes** 暫存要提交的檔案，留空提交訊息，選 **Codex** 或 **Claude**，按 **Auto Commit**。Dashboard 會記住選擇，將暫存差異的預覽送給該模型產生訊息，並在本機提交所有暫存內容。篩選清單不會縮小提交範圍，也不會自動推送。
 
 ## 常用操作
 
 | 我想要… | 怎麼做 |
 | --- | --- |
 | 只討論，先不派工 | 告訴 Main「先討論，不要派工」。 |
-| 查看 Claude 和 Codex 的共享進度 | 開啟 **Project room → Shared progress**。 |
+| 查看 Claude 和 Codex 的共享進度 | 開啟 **Memory → Shared progress**。 |
 | 追問執行任務的 Agent | 審查結束後，若對話仍可恢復，按 **Chat in terminal**。 |
-| 收起任務分頁 | 按分頁的 **×**。任務會繼續執行，可從左側重新開啟。 |
-| 任務失敗，想找回檔案 | 先看 **Recovered files**。檔案尚未驗證，請檢查後再使用。 |
-
-任務產生的修改保留在獨立的 Git worktree，需自行合併到原分支。
+| 自己建立任務 | **Missions → New mission** 填寫指令與驗收條件。儲存後按 **Approve & run** 才會執行。 |
+| 修改任務 | 待核准時按 **Edit**。已開始的任務用 **Edit a copy** 建立新任務。 |
+| 隱藏分頁 | 按 **−** 或 **×**，保留連線。點左側項目即可顯示。 |
+| 卸離 Agent 或任務 | 在分頁或左側項目按右鍵選 **Detach**。執行會繼續，可從 **Workspace → Reattach** 接回。 |
+| 任務失敗，想找回檔案 | Git worktree 模式先看 **Recovered files**。檔案尚未驗證，請檢查後再使用。 |
 
 [回報問題或建議](https://github.com/chianshih/agent-dashboard/issues/new/choose) · 公開貼文前請移除金鑰、私人路徑和對話內容。

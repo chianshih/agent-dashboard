@@ -32,7 +32,7 @@ pub async fn overview(paths: Vec<PathBuf>, sessions: Vec<String>) -> Result<Over
             .map(|path| {
                 let status = path.join(".agent-dashboard/STATUS.md");
                 let project = Project {
-                    git: git::summary(&path),
+                    git: crate::room::workspace::panel_dir(&path).ok().flatten().and_then(|dir| git::summary(&dir)),
                     note: last_note(&notes::tail(&status, 4096).unwrap_or_default()),
                 };
                 (path, project)

@@ -78,3 +78,8 @@ CREATE TABLE IF NOT EXISTS memory_peer (
     token TEXT NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS memory_kind_id ON memory(kind,id DESC);
+CREATE TABLE IF NOT EXISTS room_workspace (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    mode TEXT NOT NULL CHECK(mode IN ('git','folder')),
+    git_dir TEXT NOT NULL
+);

@@ -5,6 +5,8 @@ mod db;
 pub mod progress;
 mod rpc;
 mod runner;
+pub(crate) mod workspace;
+use workspace::FOLDER;
 
 use crate::{
     agents::Profile,
@@ -141,6 +143,22 @@ impl Room {
                 db.exec("PRAGMA user_version=2")
             })?;
         }
+        if db.one("PRAGMA user_version", &[])?["user_version"] == 2 {
+            db.transaction(|| {
+                db.exec(include_str!("schema.sql"))?;
+                // Detect once. Losing .git must never silently enable direct writes.
+                let missing = matches!(path.join(".git").symlink_metadata(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+                let (mode, repo) = if !missing || !path.is_dir() {
+                    ("git", path.to_str().ok_or("Invalid project path")?)
+                } else {
+                    (FOLDER, "")
+                };
+                db.change("INSERT OR IGNORE INTO room_workspace(id,mode,git_dir) VALUES(1,?,?)",
+                          &[mode, repo])?;
+                db.exec("PRAGMA user_version=3")
+            })?;
+        }
         Ok(Self {
             id,
             root: root.into(),
@@ -210,6 +228,12 @@ impl Room {
         if fs::canonicalize(&self.path).map_err(error)? != self.path {
             return Err("Managed path changed".into());
         }
+        let direct = self.workspace()?["mode"] == FOLDER;
+        if direct && (self.path.parent().is_none()
+            || std::env::var_os("HOME").map(PathBuf::from).as_ref() == Some(&self.path))
+        {
+            return Err("Choose a project folder other than the filesystem root or home directory".into());
+        }
         if !source.is_empty() {
             let src = self.work(source)?;
             if src["role"] != "coding"
@@ -218,18 +242,23 @@ impl Room {
                     field(&src, "state"),
                     "review_queued" | "reviewing" | "completed" | "decision" | "answered"
                 )
-                || !self.worktree(source).is_dir()
+                || direct != (src["base"] == FOLDER)
+                || !self.job_dir(&src).is_dir()
             {
-                return Err("Choose a coding handoff with a completed worktree".into());
+                return Err("Choose a completed coding handoff in this workspace".into());
+            }
+            if !direct {
+                let common = |dir: &Path| crate::git::git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+                if common(&self.git_base_dir()?)? != common(&self.worktree(source))? {
+                    return Err("The coding handoff belongs to another repository".into());
+                }
             }
             return Ok(field(&src, "base").into());
         }
-        let toplevel = crate::git::git(&self.path, &["rev-parse", "--show-toplevel"])
-            .map_err(|_| "Workers need a Git repository with a commit".to_string())?;
-        if Path::new(toplevel.trim_end()) != self.path {
-            return Err("Register the Git worktree root to run workers".into());
+        if direct {
+            return Ok(FOLDER.into());
         }
-        crate::git::git(&self.path, &["rev-parse", "--verify", "HEAD^{commit}"])
+        crate::git::git(&self.git_base_dir()?, &["rev-parse", "--verify", "HEAD^{commit}"])
             .map(|s| s.trim().to_owned())
             .map_err(|_| "Workers need a Git repository with a commit".into())
     }
@@ -239,7 +268,7 @@ impl Room {
             return Ok("0");
         }
         let dirty = crate::git::git(
-            &self.path,
+            &self.git_base_dir()?,
             &["status", "--porcelain=v1", "--untracked-files=normal"],
         )?;
         Ok(if dirty.is_empty() { "0" } else { "1" })
@@ -322,8 +351,7 @@ impl Room {
             authorization.is_some() && risk == "routine" && (settings["mode"] == "chat" || limited);
         let (state, base, excludes_changes) = if automatic {
             self.ready(parent)?;
-            let base = self.approved_base(&source)?;
-            let excludes_changes = self.excluded_changes(&source)?;
+            let (base, excludes_changes) = self.prepare_workspace(&role, &source)?;
             self.debit(authorization.unwrap())?;
             if limited {
                 self.db
@@ -361,8 +389,7 @@ impl Room {
             if let Some(auth) = self.work_authorization(id)? {
                 self.debit(&auth)?;
             }
-            let base = self.approved_base(field(&job, "source"))?;
-            let excludes_changes = self.excluded_changes(field(&job, "source"))?;
+            let (base, excludes_changes) = self.prepare_workspace(field(&job,"role"), field(&job,"source"))?;
             self.db.change(
                 "UPDATE work SET base=?,excludes_changes=? WHERE id=?",
                 &[&base, excludes_changes, id],
@@ -391,7 +418,7 @@ impl Room {
         let settings = self.settings()?;
         let work = self.db.query("SELECT id,role,state,outcome,base,source,substr(task,1,180) AS title,updated FROM work WHERE archived=0 ORDER BY rowid DESC LIMIT 12",&[])?;
         Ok(json!({
-            "project":self.id,"path":self.path,"automation":{
+            "project":self.id,"path":self.path,"workspace":self.workspace()?,"automation":{
                 "mode":settings["mode"], "max_handoffs_per_authorization":settings["chain_limit"],
                 "legacy_remaining":settings["allowance"],"legacy_goal":settings["goal"]
             },
@@ -503,11 +530,11 @@ impl Room {
         for job in &mut jobs {
             job.as_object_mut().unwrap().remove("mcp_token");
             if job["role"] != "decision" && job["state"] != "approval" {
-                job["worktree"] = json!(self.worktree(field(job, "id")));
+                job["worktree"] = json!(self.job_dir(job));
             }
         }
         Ok(
-            json!({ "project":self.id,"path":self.path,"settings":self.settings()?,
+            json!({ "project":self.id,"path":self.path,"settings":self.settings()?,"workspace":self.workspace()?,
             "worker_profile":self.worker_profile()?,
             "jobs":jobs,"archived":self.db.one("SELECT count(*) AS total FROM work WHERE archived=1",&[])?["total"],
             "memory":self.db.query("SELECT id,kind,title,status,author,run,created FROM memory ORDER BY id DESC LIMIT 12",&[])? }),
@@ -517,6 +544,7 @@ impl Room {
     fn ui(&self, action: &str, input: &Value) -> Result<Value> {
         match action {
             "view" => return self.refresh(),
+            "workspace" => self.save_workspace(input)?,
             "progress" => return self.progress(),
             "history" => {
                 return Ok(json!(self.db.query(
@@ -526,6 +554,7 @@ impl Room {
             }
             "changes" => {
                 let id = uuid(field(input, "id"))?;
+                if self.work(id)?["base"] == FOLDER { return Ok(json!([])); }
                 let dir = self.worktree(id);
                 if dir.canonicalize().map_err(error)? != dir {
                     return Err("Worktree unavailable".into());
@@ -541,7 +570,7 @@ impl Room {
                 )?);
                 job["native_model"] = json!(self.recorded_model(&id));
                 if job["role"] != "decision" && !field(&job, "base").is_empty() {
-                    job["worktree"] = json!(self.worktree(&id));
+                    job["worktree"] = json!(self.job_dir(&job));
                     if !matches!(field(&job,"state"), "queued" | "running" | "reviewing" | "review_queued") {
                         if let Err(message) = self.chat(&id, &job) {
                             job["chat_error"] = json!(message);
@@ -571,6 +600,38 @@ impl Room {
                         &[if count == 0 { "off" } else { "limited" }],
                     )?;
                     Ok(())
+                })?;
+            }
+            "create_mission" => {
+                // Dashboard drafts always wait for explicit approval, even in chat mode.
+                let draft = json!({
+                    "role":input["role"], "risk":"human", "task":input["task"],
+                    "acceptance":input["acceptance"], "source":input["source"]
+                });
+                self.db.transaction(|| {
+                    let job = self.insert_work(&draft, "", 0, None)?;
+                    self.event(field(&job, "id"), "created_in_dashboard")
+                })?;
+            }
+            "edit_mission" => {
+                let id = value(input, "id", 36)?;
+                let task = value(input, "task", 4096)?;
+                let acceptance = value(input, "acceptance", 1024)?;
+                self.db.transaction(|| {
+                    let job = self.work(&id)?;
+                    if job["state"] != "approval" {
+                        return Err("Only missions awaiting approval can be edited. Make a copy instead.".into());
+                    }
+                    if job["task"] != input["original_task"] || job["acceptance"] != input["original_acceptance"] {
+                        return Err("The assignment changed. Reopen the editor to see the latest version.".into());
+                    }
+                    let assignment = normalized(&[field(&job, "role"), &task, field(&job, "source")]);
+                    self.db.change("UPDATE authorized_work SET assignment=? WHERE work=?", &[&assignment, &id])?;
+                    self.db.change(
+                        "UPDATE work SET task=?,acceptance=?,updated=unixepoch() WHERE id=? AND state='approval'",
+                        &[&task, &acceptance, &id],
+                    )?;
+                    self.event(&id, "edited")
                 })?;
             }
             "approve" => {

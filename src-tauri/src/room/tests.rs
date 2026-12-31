@@ -635,3 +635,96 @@ fn shared_progress_is_bounded_and_scoped_to_one_project() {
     assert_eq!(Store(f.0.clone()).project_at(&nested).unwrap(),Some(1));
     assert_eq!(Store(f.0.clone()).project_at(&f.0).unwrap(),None);
 }
+
+#[test]
+fn folder_missions_use_live_files_and_serialize_writers() {
+    let f = Fixture::new();
+    let dir = f.0.join("alpha");
+    fs::rename(dir.join(".git"), f.0.join("unused-git")).unwrap();
+    let room = f.room(1);
+    assert_eq!(room.workspace().unwrap(), json!({"mode":"folder","git_dir":""}));
+    let coding = room.delegate(&confirmed_args("coding","routine","code")).unwrap();
+    let id = field(&coding,"id");
+    assert_eq!(coding["base"], "folder");
+    assert_eq!(coding["excludes_changes"], 0);
+    assert_eq!(room.worktree_for(&coding).unwrap(), dir);
+    assert!(room.delegate(&confirmed_args("report","routine","conflict")).is_err());
+    let research = room.delegate(&confirmed_args("research","routine","read")).unwrap();
+    assert_eq!(room.worktree_for(&research).unwrap(), dir);
+    assert!(room.save_workspace(&json!({"mode":"folder","git_dir":""})).is_err());
+    room.transition(id,"queued","running").unwrap();
+    fs::write(dir.join("tracked"), "live edit").unwrap();
+    room.finish_worker(id,runner::WorkerResult {
+        outcome:"completed".into(),summary:"Changed".into(),evidence:"tracked".into(),question:String::new()
+    }).unwrap();
+    room.transition(id,"review_queued","reviewing").unwrap();
+    room.transition(id,"reviewing","completed").unwrap();
+    let mut args = confirmed_args("qa","routine","qa");
+    args["source"] = json!(id);
+    let qa = room.delegate(&args).unwrap();
+    let path = room.worktree_for(&qa).unwrap();
+    assert_eq!(fs::read_to_string(path.join("tracked")).unwrap(), "live edit");
+    fs::write(room.data.join(format!("{id}.session")),Uuid::new_v4().to_string()).unwrap();
+    assert_eq!(room.chat(id,&room.work(id).unwrap()).unwrap().0,dir);
+    assert!(!dir.join(".git").exists());
+    assert!(!room.worktree(id).exists());
+}
+
+#[test]
+fn nested_repo_is_explicit_and_never_falls_back_to_parent() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let child = room.path.join("code folder");
+    fs::create_dir(&child).unwrap();
+    let select = |mode: &str, path: &Path| room.ui("workspace",&json!({"mode":mode,"git_dir":path}));
+    assert!(select("folder",&child).is_err());
+    assert!(select("folder",&f.0.join("beta")).is_err());
+    git(&child,&["init","-q","-b","main"]);
+    fs::write(child.join("only-child"),"child").unwrap();
+    git(&child,&["add","only-child"]);
+    git(&child,&["-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","--no-gpg-sign","-qm","nested"]);
+    fs::write(room.path.join("ignore-me"),"parent").unwrap();
+    fs::write(child.join("new-code"),"new").unwrap();
+    select("folder",Path::new("code folder")).unwrap();
+    let selected = workspace::report_dir(&f.0,1,&room.path).unwrap().unwrap();
+    assert_eq!(selected,child);
+    assert_eq!(room.approved_base("").unwrap(),"folder");
+    let report = Store(f.0.clone()).ui("refresh",&json!({})).unwrap();
+    let text = field(&report["projects"][0],"report");
+    assert!(text.contains("new-code") && !text.contains("ignore-me"),"{text}");
+    select("git",&child).unwrap();
+    let job = room.delegate(&confirmed_args("coding","routine","nested")).unwrap();
+    let dest = room.worktree_for(&job).unwrap();
+    assert!(dest.join("only-child").exists());
+    assert!(!dest.join("tracked").exists());
+    assert!(!dest.join("new-code").exists());
+    fs::rename(child.join(".git"), f.0.join("moved-repo")).unwrap();
+    assert!(room.repo_dir().is_err());
+    assert!(room.approved_base("").is_err());
+    assert_eq!(room.workspace().unwrap()["mode"],"git");
+}
+
+#[test]
+fn manual_mission_edits_require_pending_approval_and_preserve_run_history() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let draft = json!({"role":"coding","task":"First task","acceptance":"Build passes"});
+    let view = room.ui("create_mission", &draft).unwrap();
+    let first = &view["jobs"][0];
+    assert_eq!(first["state"], "approval");
+    let id = field(first,"id");
+    let mut edit = json!({"id":id, "task":"Updated task","acceptance":"Tests pass",
+        "original_task":"First task","original_acceptance":"Build passes"});
+    assert!(f.room(2).ui("edit_mission", &edit).is_err());
+    let updated = room.ui("edit_mission", &edit).unwrap();
+    assert_eq!(updated["jobs"][0]["task"], "Updated task");
+    assert_eq!(updated["jobs"][0]["state"], "approval");
+    assert!(room.ui("edit_mission", &edit).is_err());
+    room.approve(id).unwrap();
+    edit["original_task"] = json!("Updated task");
+    edit["original_acceptance"] = json!("Tests pass");
+    edit["task"] = json!("Rewrite a running task");
+    assert!(room.ui("edit_mission", &edit).is_err());
+    assert_eq!(room.work(id).unwrap()["task"], "Updated task");
+    assert_eq!(room.ui("create_mission", &draft).unwrap()["jobs"][0]["state"], "approval");
+}

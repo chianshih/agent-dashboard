@@ -30,6 +30,7 @@ type Project = {
   session: string;
 };
 type Tab = Project & {
+  hidden?: boolean;
   agent?: AgentRun;
   id: number;
   mode: "new" | "resume" | "attach" | "shell";
@@ -441,6 +442,11 @@ function App() {
     [provider],
   );
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const visibleTabs = tabs.filter(t => !t.hidden);
+  const [detachedMissions, setDetachedMissions] = useState<string[]>(() => saved("detachedMissions", []));
+  useEffect(() => {
+    localStorage.setItem("detachedMissions", JSON.stringify(detachedMissions));
+  }, [detachedMissions]);
   const [workers, setWorkers] = useState<WorkerTab[]>([]);
   const [selectedWorker, setSelectedWorker] = useState<WorkerTab>();
   const [hiddenMissions, setHiddenMissions] = useState<string[]>(() => saved("hiddenMissions", []));
@@ -452,7 +458,9 @@ function App() {
     if (selectedWorker?.id === id) setSelectedWorker(undefined);
   }
   const worker = workers.find((item) => item.id === selectedWorker?.id) ?? selectedWorker;
-  const missionTabs = workers.filter((item) => !hiddenMissions.includes(item.id));
+  const detachedWorkers = workers.filter(item => detachedMissions.includes(item.id));
+  const attachedMissions = workers.filter(item => !detachedMissions.includes(item.id));
+  const missionTabs = attachedMissions.filter((item) => !hiddenMissions.includes(item.id));
   if (worker && !missionTabs.some((item) => item.id === worker.id)) missionTabs.push(worker);
   useEffect(() => {
     let disposed = false;
@@ -471,6 +479,7 @@ function App() {
     return () => { disposed = true; clearTimeout(timer); };
   }, []);
   function selectWorker(item: WorkerTab) {
+    setDetachedMissions(ids => ids.filter(id => id !== item.id));
     setHiddenMissions((ids) => ids.filter((id) => id !== item.id));
     setCollapsed((paths) => paths.filter((p) => p !== item.path));
     setSelectedWorker(item);
@@ -541,7 +550,6 @@ function App() {
   const [results, setResults] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
   const [refresh, reload] = useState(0);
-  const [alerts, toggleAlerts] = useState(() => saved("alerts", false));
   const current = tabs.find((t) => t.id === active);
 
   const background = workspace.filter(
@@ -579,7 +587,7 @@ function App() {
     };
   }, []);
   const [overview, setOverview] = useState(false);
-  const [reviewRequest, requestReview] = useState(0);
+  const [reviewRequest, requestReview] = useState<{ project: number }>();
   // Sessions that finished or failed while the user was looking elsewhere.
   const [unseen, setUnseen] = useState<Record<string, number>>(() =>
     saved("unseen", {}),
@@ -655,26 +663,9 @@ function App() {
     for (const [key, { state }] of tracked) {
       const prev = previous.current.get(key)?.state;
       if (prev !== state) {
-        const w = workspace.find((item) => item.session === key);
         if (state === "Working") delete next[key];
-        if (prev && ["Completed", "Failed"].includes(state))
+        if (prev && ["Completed", "Failed", "Error"].includes(state))
           next[key] = Date.now();
-        if (
-          alerts &&
-          w &&
-          (prev || state !== "Error") &&
-          ["Permission", "Waiting", "Completed", "Failed", "Error"].includes(
-            state,
-          ) &&
-          !watching(key)
-        ) {
-          const project = basename(w.path);
-          const title = label(w);
-          invoke("notify_waiting", {
-            status: state,
-            name: title.includes(project) ? title : project + " · " + title,
-          }).catch((e) => setError(String(e)));
-        }
       }
     }
     for (const key of Object.keys(next))
@@ -750,6 +741,7 @@ function App() {
       "visibleTabs",
       JSON.stringify(tabs.map((t) => t.session)),
     );
+    localStorage.setItem("hiddenTabs", JSON.stringify(tabs.filter(t => t.hidden).map(t => t.session)));
     localStorage.setItem("selected", JSON.stringify(current?.session || ""));
     document
       .querySelector('nav .tab:has(button[aria-pressed="true"])')
@@ -764,9 +756,6 @@ function App() {
     localStorage.setItem("workspace", JSON.stringify(workspace));
   }, [workspace]);
   useEffect(() => {
-    localStorage.setItem("alerts", JSON.stringify(alerts));
-  }, [alerts]);
-  useEffect(() => {
     let initial = true;
     let polling = false;
     const poll = () => {
@@ -779,19 +768,22 @@ function App() {
           if (!initial) return;
           initial = false;
           const previous = saved<string[]>("visibleTabs", []);
+          const hidden = saved<string[]>("hiddenTabs", []);
           const restored = previous.flatMap((session) => {
             const item = workspace.find((w) => w.session === session);
             return item && ids.includes(session)
-              ? [{ ...item, id: nextId++, mode: "attach" as const }]
+              ? [{ ...item, hidden: hidden.includes(session), id: nextId++, mode: "attach" as const }]
               : [];
           });
           if (restored.length) {
             setTabs((prev) => (prev.length ? prev : restored));
             const selected =
-              restored.find((t) => t.session === saved("selected", "")) ||
-              restored[0];
-            setActive((prev) => prev || selected.id);
-            setPath((prev) => prev || selected.path);
+              restored.find((t) => !t.hidden && t.session === saved("selected", "")) ||
+              restored.find(t => !t.hidden);
+            if (selected) {
+              setActive((prev) => prev || selected.id);
+              setPath((prev) => prev || selected.path);
+            }
           }
           setInitialized(true);
         })
@@ -836,6 +828,7 @@ function App() {
   }, [query, history, refresh]);
 
   function select(tab: Tab) {
+    if (tab.hidden) setTabs(prev => prev.map(t => t.id === tab.id ? {...t, hidden: false} : t));
     setSelectedWorker(undefined);
     if (active === tab.id && !history) {
       document
@@ -897,7 +890,9 @@ function App() {
       path: directory,
       name,
       session,
-      mode: live.includes(session) ? "attach" : roomProject ? (prior && selectedProvider === "claude" ? "resume" : "new") : previousId ? "resume" : "new",
+      // Main uses tmux new-session -A to resolve liveness at launch. The last
+      // poll may still list a session which has since stopped.
+      mode: roomProject ? "new" : live.includes(session) ? "attach" : previousId ? "resume" : "new",
     };
     setTabs((prev) => [...prev.filter((t) => t.session !== session), tab]);
     setProjects((prev) =>
@@ -947,9 +942,9 @@ function App() {
         if (!e.repeat) toggleShell();
         return;
       }
-      if (e.altKey && /^[1-9]$/.test(e.key) && tabs[Number(e.key) - 1]) {
+      if (e.altKey && /^[1-9]$/.test(e.key) && visibleTabs[Number(e.key) - 1]) {
         e.preventDefault();
-        select(tabs[Number(e.key) - 1]);
+        select(visibleTabs[Number(e.key) - 1]);
       }
       if (e.key === "Escape" && history) setHistory(false);
       if (!e.ctrlKey || !e.shiftKey) return;
@@ -979,6 +974,20 @@ function App() {
       prev[id] === status ? prev : { ...prev, [id]: status },
     );
   }
+  const tabMenu = useRef<HTMLDialogElement>(null);
+  const [menuTarget, setMenuTarget] = useState<Tab | WorkerTab>();
+  function contextMenu(event: React.MouseEvent, item: Tab | WorkerTab) {
+    event.preventDefault();
+    const menu = tabMenu.current!;
+    setMenuTarget(item);
+    menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 250)) + "px";
+    menu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - 155)) + "px";
+    menu.showModal();
+  }
+  function hideTab(tab: Tab) {
+    setTabs(prev => prev.map(t => t.id === tab.id ? {...t, hidden: true} : t));
+    selectNeighbor(tab);
+  }
   function detach(tab: Tab) {
     setLive((prev) =>
       prev.includes(tab.session) ? prev : [...prev, tab.session],
@@ -988,9 +997,12 @@ function App() {
 
   function removeTab(tab: Tab) {
     setTabs((prev) => prev.filter((t) => t.id !== tab.id));
+    selectNeighbor(tab);
+  }
+  function selectNeighbor(tab: Tab) {
     if (active !== tab.id) return;
-    const index = tabs.indexOf(tab);
-    const next = tabs[index + 1] ?? tabs[index - 1];
+    const index = visibleTabs.findIndex(t => t.id === tab.id);
+    const next = visibleTabs[index + 1] ?? visibleTabs[index - 1];
     setActive(next?.id ?? 0);
     if (next) {
       setPath(next.path);
@@ -1036,7 +1048,8 @@ function App() {
     }
     if (worker?.path === folder) setSelectedWorker(undefined);
     if (current?.path === folder) {
-      if (rest.length) select(rest[0]);
+      const next = rest.find(t => !t.hidden);
+      if (next) select(next);
       else {
         setActive(0);
         setPath("");
@@ -1070,14 +1083,16 @@ function App() {
     launcher.current?.showModal();
   }
   function shortcut(t: Tab) {
-    const n = tabs.indexOf(t) + 1;
+    if (t.hidden) return <kbd>Hidden</kbd>;
+    const n = visibleTabs.indexOf(t) + 1;
     return n <= 9 ? <kbd>Alt {n}</kbd> : null;
   }
   function projectSessions(folder: string) {
     const group = tabs.filter((t) => t.path === folder);
-    const assigned = workers.filter((item) => item.path === folder);
+    const assigned = attachedMissions.filter((item) => item.path === folder);
     const sessionButton = (t: Tab) => (
       <button className={t.workerProject ? "item workerChat" : "item"}
+        onContextMenu={event => contextMenu(event, t)}
         title={label(t)} aria-pressed={!history && !worker && active === t.id}
         onClick={() => select(t)}>
         {badge(t)}
@@ -1091,7 +1106,7 @@ function App() {
           const t = group.find((tab) => tab.workerProject && tab.session === id);
           return t && sessionButton(t);
         }}
-        select={selectWorker} />
+        select={selectWorker} contextMenu={contextMenu} />
     );
     return (
       <>
@@ -1136,7 +1151,7 @@ function App() {
     split &&
     current &&
     split.pair.includes(current.session) &&
-    split.pair.every((key) => tabs.some((t) => t.session === key))
+    split.pair.every((key) => visibleTabs.some((t) => t.session === key))
       ? split
       : null;
   useEffect(() => {
@@ -1230,9 +1245,9 @@ function App() {
           setOverview(false);
           open(dir);
         }}
-        review={() => {
+        review={(project) => {
           setOverview(false);
-          requestReview((n) => n + 1);
+          requestReview({ project });
         }}
       />
       <dialog
@@ -1327,7 +1342,7 @@ function App() {
           </button>
         </div>
         <p>Choose a second tab to view with {current ? label(current) : ""}.</p>
-        {tabs.length < 2 && (
+        {visibleTabs.length < 2 && (
           <button
             onClick={() => {
               splitDialog.current?.close();
@@ -1337,7 +1352,7 @@ function App() {
             New session…
           </button>
         )}
-        {tabs
+        {visibleTabs
           .filter((t) => t.id !== active)
           .map((t) => (
             <button
@@ -1439,6 +1454,29 @@ function App() {
           </>
         )}
       </dialog>
+      <dialog ref={tabMenu} aria-label="Tab actions" className="tabMenu"
+        onClick={e => { if (e.target === e.currentTarget) tabMenu.current?.close(); }}>
+        {menuTarget && <>
+          <button onClick={() => {
+            tabMenu.current?.close();
+            if ("session" in menuTarget) {
+              if (menuTarget.hidden) select(menuTarget);
+              else hideTab(menuTarget);
+            } else if (hiddenMissions.includes(menuTarget.id)) selectWorker(menuTarget);
+            else hideMission(menuTarget.id);
+          }}>{("session" in menuTarget ? menuTarget.hidden : hiddenMissions.includes(menuTarget.id)) ? "Show tab" : "Hide tab"}</button>
+          <button disabled={"session" in menuTarget && ["Ended","Error"].includes(states[menuTarget.id])}
+            onClick={() => {
+              tabMenu.current?.close();
+              if ("session" in menuTarget) detach(menuTarget);
+              else {
+                setDetachedMissions(ids => [...new Set([...ids, menuTarget.id])]);
+                hideMission(menuTarget.id);
+              }
+            }}>Detach</button>
+          <small>{"session" in menuTarget ? "Reattach from Workspace." : "Work continues. Reattach from Workspace or Missions."}</small>
+        </>}
+      </dialog>
       <dialog ref={manager} aria-labelledby="workspace-title">
         <div className="row">
           <h2 id="workspace-title">Workspace</h2>
@@ -1451,9 +1489,18 @@ function App() {
               <br />
             </strong>
           )}
-          Detach keeps your CLI running in the background. Reattach returns to
-          the same terminal.
+          Right-click a tab or sidebar agent to detach. Hidden tabs stay connected.
         </p>
+        {!!detachedWorkers.length && <>
+          <h3>Detached missions</h3>
+          {detachedWorkers.map(item => (
+            <div className="sessionRow detachedMission" key={item.id}>
+              <div><b>{workerName(item)}</b> · {item.state.replaceAll("_", " ")}<p>{item.task}</p></div>
+              <button onClick={() => { manager.current?.close(); selectWorker(item); }}>Reattach</button>
+            </div>
+          ))}
+          <h3>Terminal sessions</h3>
+        </>}
         {detached.length > 1 && (
           <button
             onClick={() => {
@@ -1461,10 +1508,10 @@ function App() {
               detached.forEach((w) => open(w.path, w.session, w.name));
             }}
           >
-            Reattach all ({detached.length})
+            Reattach all terminals ({detached.length})
           </button>
         )}
-        {!workspace.length && <p>Open a folder to add your first session.</p>}
+        {!workspace.length && !detachedWorkers.length && <p>Open a folder to add your first session.</p>}
         {[
           ...background,
           ...workspace.filter((w) => tabs.some((t) => t.session === w.session)),
@@ -1499,14 +1546,14 @@ function App() {
                 }}
               >
                 {visible
-                  ? "Switch"
+                  ? tab.hidden ? "Show tab" : "Switch"
                   : running
                     ? "Reattach"
                     : !w.workerProject && w.provider === "codex"
                       ? "Pick thread"
                       : "Resume"}
               </button>
-              {visible && <button onClick={() => detach(tab)}>Detach</button>}
+              {visible && tab.hidden && <small>Hidden tab</small>}
               {!tab && known && running && (
                 <button onClick={() => requestEnd(w)}>End…</button>
               )}
@@ -1606,7 +1653,6 @@ function App() {
               setWorkspace((prev) => prev.filter((w) => w.roomProject !== project));
             }}
             ready={initialized}
-            alerts={alerts}
             settings={() => setAgentsOpen(true)}
             selectWorker={selectWorker}
             start={(view, profile) =>
@@ -1669,7 +1715,7 @@ function App() {
                 Waiting<b className="Waiting">{waiting.length}</b>
               </span>
               <span>
-                Detached<b>{known ? detached.length : "–"}</b>
+                Detached<b>{known ? detached.length + detachedWorkers.length : "–"}</b>
               </span>
             </button>
           </div>
@@ -1704,7 +1750,7 @@ function App() {
                 onClick={() => open(w.path, w.session, w.name)}
               >
                 <small className={tracked.get(w.session)?.state ?? "Completed"}>
-                  {tracked.get(w.session)?.state === "Failed"
+                  {["Failed", "Error"].includes(tracked.get(w.session)?.state ?? "")
                     ? "Failed"
                     : "Finished"}{" "}
                   · {age(clock - unseen[w.session])} · {basename(w.path)}
@@ -1820,16 +1866,8 @@ function App() {
             <span>⚙</span>Agents
           </button>
           <button className="action workspace" onClick={showWorkspace}>
-            <span>▦</span>Workspace <kbd>{workspace.length}</kbd>
+            <span>▦</span>Workspace <kbd>{workspace.length + detachedWorkers.length}</kbd>
           </button>
-          <label>
-            <input
-              type="checkbox"
-              checked={alerts}
-              onChange={(e) => toggleAlerts(e.target.checked)}
-            />{" "}
-            Notify on attention & completion
-          </label>
         </div>
         <div className="work">
           <header>
@@ -1860,9 +1898,9 @@ function App() {
               </svg>
             </button>
             <nav aria-label="Open sessions">
-              {tabs.map((t) => (
+              {visibleTabs.map((t) => (
                 <div
-                  className="tab"
+                  className="tab" onContextMenu={event => contextMenu(event, t)}
                   key={t.id}
                   {...drag("tab", String(t.id), (from) => {
                     const source = tabs.find((x) => x.id === Number(from));
@@ -1886,13 +1924,9 @@ function App() {
                   </button>
                   <button
                     className="hideTab"
-                    title="Hide tab in Workspace"
+                    title="Hide tab · stays connected in the sidebar"
                     aria-label={"Hide tab: " + label(t)}
-                    onClick={() =>
-                      ["Ended", "Error"].includes(states[t.id])
-                        ? removeTab(t)
-                        : detach(t)
-                    }
+                    onClick={() => hideTab(t)}
                   >
                     <svg
                       aria-hidden="true"
@@ -1909,7 +1943,7 @@ function App() {
                 </div>
               ))}
               {missionTabs.map((item) => (
-                <div className="tab workerTab" key={item.id}>
+                <div className="tab workerTab" key={item.id} onContextMenu={event => contextMenu(event, item)}>
                   <button
                     aria-label={workerName(item) + " · " + item.state.replaceAll("_", " ")}
                     aria-pressed={!history && worker?.id === item.id}
@@ -2049,7 +2083,7 @@ function App() {
                   ))}
               </div>
             ) : worker ? (
-              <WorkerPane key={worker.id} worker={worker}
+              <WorkerPane key={worker.id} worker={worker} review={() => requestReview({ project: worker.project })}
                 chat={(profile, worktree) => open(worker.path, worker.id, worker.role + " · Chat " + worker.id.slice(0, 6),
                   profile.provider, undefined, undefined, { project: worker.project, worktree })} />
             ) : current ? (
@@ -2085,7 +2119,7 @@ function App() {
                 <h3>Project</h3>
                 <strong>{basename(current.path)}</strong>
                 <p>{current.path}</p>
-                {current.worktree && <><h3>Worker worktree</h3><p>{current.worktree}</p></>}
+                {current.worktree && <><h3>Mission workspace</h3><p>{current.worktree}</p></>}
                 <h3>Tab name</h3>
                 <input
                   aria-label="Session name"
@@ -2129,14 +2163,7 @@ function App() {
                 >
                   ＋ New in this project
                 </button>
-                {!["Ended", "Error"].includes(states[active]) && (
-                  <button
-                    title="Keep running in Workspace"
-                    onClick={() => detach(current)}
-                  >
-                    Detach
-                  </button>
-                )}
+                <button onClick={() => hideTab(current)}>Hide tab</button>
                 {states[active] === "Ended" ? (
                   <button onClick={() => removeTab(current)}>Close tab</button>
                 ) : (
@@ -2148,7 +2175,8 @@ function App() {
             ) : (
               <main>
                 <div className="mark">❯_</div>
-                <h1>Open a project</h1>
+                <h1>{tabs.length ? "All session tabs hidden" : "Open a project"}</h1>
+                {!!tabs.length && <button onClick={showWorkspace}>Show sessions</button>}
                 <button onClick={chooseProject} disabled={choosing}>
                   Open folder…
                 </button>{" "}

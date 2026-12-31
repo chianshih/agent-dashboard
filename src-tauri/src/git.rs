@@ -1,3 +1,4 @@
+pub mod auto_commit;
 use super::error;
 use serde::Serialize;
 use std::{
@@ -44,6 +45,9 @@ pub struct Repo {
 fn command(dir: &Path) -> Command {
     let mut c = Command::new("git");
     c.current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -145,14 +149,18 @@ fn recent(root: &Path) -> Vec<Commit> {
     })
     .collect()
 }
+fn branch_name(dir: &Path) -> Result<String, String> {
+    git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).or_else(|_| {
+        git(dir, &["rev-parse", "--short", "HEAD"]).map(|v| format!("Detached · {v}"))
+    })
+}
+
 fn inspect(path: &Path) -> Result<Option<Repo>, String> {
     let dir = match root(path) {
         Err(e) if e.contains("not a git repository") => return Ok(None),
         other => other?,
     };
-    let branch = git(&dir, &["symbolic-ref", "--short", "-q", "HEAD"]).or_else(|_| {
-        git(&dir, &["rev-parse", "--short", "HEAD"]).map(|v| format!("Detached · {v}"))
-    })?;
+    let branch = branch_name(&dir)?;
     let tracking = git(
         &dir,
         &[
@@ -391,7 +399,12 @@ fn commit(dir: &Path, message: &str, expected: &[String]) -> Result<String, Stri
     if message.trim().is_empty() || message.contains('\0') {
         return Err("Enter a commit message.".into());
     }
-    let current = status(&root)?;
+    check_staged(&root, expected)?;
+    commit_checked(&root, message)
+}
+
+fn check_staged(root: &Path, expected: &[String]) -> Result<(), String> {
+    let current = status(root)?;
     if current.iter().any(conflicted) {
         return Err("Resolve conflicts before committing.".into());
     }
@@ -409,9 +422,16 @@ fn commit(dir: &Path, message: &str, expected: &[String]) -> Result<String, Stri
     if staged != expected {
         return Err("Staged files changed. Review the refreshed list.".into());
     }
+    Ok(())
+}
+
+fn commit_checked(root: &Path, message: &str) -> Result<String, String> {
     // Commit hooks inherit Git options, so use the user's plain configuration.
     let out = Command::new("git")
-        .current_dir(&root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .args(["commit", "-m", message])
@@ -422,7 +442,7 @@ fn commit(dir: &Path, message: &str, expected: &[String]) -> Result<String, Stri
         let text = String::from_utf8_lossy(&text);
         return Err(text.trim().chars().take(2000).collect());
     }
-    Ok(git(&root, &["rev-parse", "--short", "HEAD"])?.trim().into())
+    Ok(git(root, &["rev-parse", "--short", "HEAD"])?.trim().into())
 }
 
 fn change_branch(dir: &Path, branch: &str, create: bool) -> Result<String, String> {
@@ -467,34 +487,60 @@ fn change_branch(dir: &Path, branch: &str, create: bool) -> Result<String, Strin
 
 #[tauri::command]
 pub async fn git_status(path: PathBuf) -> Result<Option<Repo>, String> {
-    tauri::async_runtime::spawn_blocking(move || inspect(&path))
-        .await
-        .map_err(error)?
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::room::workspace::panel_dir(&path)? {
+            Some(dir) => inspect(&dir),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(error)?
 }
+// Panel actions carry the exact repository displayed at the last refresh.
+// Refuse to operate on a parent if a nested repository has disappeared.
+fn require_root(dir: &Path) -> Result<(), String> {
+    if root(dir)? != dir || dir.canonicalize().map_err(error)? != dir {
+        return Err("Repository changed. Refresh Git status.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn git_diff(path: PathBuf, file: String, staged: bool) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || preview(&path, &file, staged))
-        .await
-        .map_err(error)?
+    tauri::async_runtime::spawn_blocking(move || {
+        require_root(&path)?;
+        preview(&path, &file, staged)
+    })
+    .await
+    .map_err(error)?
 }
 #[tauri::command]
 pub async fn git_branch(path: PathBuf, branch: String, create: bool) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || change_branch(&path, &branch, create))
-        .await
-        .map_err(error)?
+    tauri::async_runtime::spawn_blocking(move || {
+        require_root(&path)?;
+        change_branch(&path, &branch, create)
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]
 pub async fn git_show(path: PathBuf, hash: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || show(&path, &hash))
-        .await
-        .map_err(error)?
+    tauri::async_runtime::spawn_blocking(move || {
+        require_root(&path)?;
+        show(&path, &hash)
+    })
+    .await
+    .map_err(error)?
 }
 #[tauri::command]
 pub async fn git_stage(path: PathBuf, files: Vec<String>, add: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || stage(&path, &files, add))
-        .await
-        .map_err(error)?
+    tauri::async_runtime::spawn_blocking(move || {
+        require_root(&path)?;
+        stage(&path, &files, add)
+    })
+    .await
+    .map_err(error)?
 }
 #[tauri::command]
 pub async fn git_commit(
@@ -502,9 +548,12 @@ pub async fn git_commit(
     message: String,
     expected: Vec<String>,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || commit(&path, &message, &expected))
-        .await
-        .map_err(error)?
+    tauri::async_runtime::spawn_blocking(move || {
+        require_root(&path)?;
+        commit(&path, &message, &expected)
+    })
+    .await
+    .map_err(error)?
 }
 
 #[test]
