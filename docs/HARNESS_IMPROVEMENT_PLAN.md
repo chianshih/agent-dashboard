@@ -13,8 +13,8 @@
 | 階段 | 內容 | 狀態 |
 | --- | --- | --- |
 | 1 | 派工迴圈可靠度：結構化輸出、容錯解析、timeout、Resume / Retry | **完成**，已 commit（`1233b88`）。兩輪 Opus review 通過；只用 mock CLI 驗證 |
-| 2 | 成果可用：套用回專案、worktree 清理、派工前檢查 | 下一個要做 |
-| 3 | 狀態偵測改用 hook、桌面通知、英文用語統一 | 未開始 |
+| 2 | 成果可用：套用回專案、worktree 清理、派工前檢查 | **完成**，已 commit（`5413e2b`）。兩輪 Opus review 加一輪小修正；只用 mock CLI 與 scratch repo 驗證 |
+| 3 | 狀態偵測改用 hook、桌面通知、英文用語統一 | **下一個要做**。使用者在 2026-12-31 要求第 2 階段完成後先暫停，等使用者說繼續再開始 |
 | 4 | Memory 收斂成 SQLite 單一來源 | 未開始 |
 | 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 未開始；有一題待使用者決定 |
 | 6 | 工程面：CI、CLI 相容性檢查、成功率指標、價格表、AGENTS.md | 未開始 |
@@ -115,7 +115,8 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 | --- | --- | --- |
 | 執行範圍 | 六個階段照順序全做 | 全部 |
 | 提交方式 | 分支上每階段一個 commit，不 push | 全部 |
-| 套用 worktree 成果 | 套用為未提交變更（不 commit） | 2 |
+| 套用 worktree 成果 | 套用為未提交變更（不 commit）。實作為「先 `git apply --check`、備份、再一般 `git apply`」，不動 index | 2 |
+| 暫停點 | 第 2 階段完成後中止，不自動開始第 3 階段 | 3 之後 |
 | 介面語言 | 維持英文，只統一用語（不做 i18n、不翻繁中） | 3 |
 | Memory 方向 | SQLite 為唯一來源；拿掉 Stop hook；Markdown 改為匯出 | 4 |
 
@@ -123,12 +124,13 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 
 - 第 1 階段：15 分鐘 idle 上限維持；不為不認得 schema flag 的舊 CLI 做退路（留給第 6 階段的相容性檢查處理）。
 - 第 1 階段：Retry from scratch 不沿用原本的聊天授權（安全的方向）。
+- 第 2 階段：不使用 `git worktree prune`；被 gitignore 的檔案不強制刪除確認，只顯示數量；`node_modules/` 這類被忽略目錄照樣列入警告（worker 需要知道它們不在 worktree 裡）。
 - 接受的殘留風險見 §5.1.5。
 
 ### 3.3 待使用者決定
 
 1. **（第 5 階段開始前必問）Claude coding worker 的權限模式**。現況是 `claude -p` 不帶 `--permission-mode`，能不能寫檔和跑指令取決於每個人的全域設定。選項見 §5.5.3。
-2. **（第 2 階段，建議確認）是否做「每個專案的 setup 指令」**：建立 worktree 後自動跑使用者設定的指令（例如 `npm ci`）。這會讓 Dashboard 自動執行指令，屬於行為擴張。
+2. **（第 2 階段未做，仍待確認）是否做「每個專案的 setup 指令」**：建立 worktree 後自動跑使用者設定的指令（例如 `npm ci`）。這會讓 Dashboard 自動執行指令，屬於行為擴張。
 3. **（第 4 階段，建議確認）Main review 結案時自動把該 mission 的 memory 標成 verified**。這改變了「verified」的信任含義（從「人確認過」變成「人或 Main 確認過」）。
 4. **（第 3 階段，建議確認）次要 UI 項目的範圍**：輪詢改事件、首次使用檢查清單、拆分 `main.tsx`。使用者同意的排序只明列「Hook 狀態偵測和桌面通知」，這三項來自同一份檢討但沒有被單獨確認。
 5. **（第 3 / 6 階段）新增依賴**：桌面通知若用 `tauri-plugin-notification`、前端單元測試若用 `vitest`，都是新依賴。§5.3 與 §5.6 有不加依賴的替代方案。
@@ -159,6 +161,7 @@ python3 tests/project_room_smoke.py                         # 需要上一步建
 | 第 1 階段第一輪 | 51 通過、6 ignored | 通過 | 通過（Sonnet 與 Opus 各自回報） |
 | 第 1 階段修正後 | 60 通過、6 ignored | 通過 | 通過（Sonnet 回報） |
 | 第 1 階段 commit 時（`1233b88`） | 61 通過、6 ignored | 通過 | 通過（主 session 重跑確認） |
+| 第 2 階段 commit 時（`5413e2b`） | 85 通過、6 ignored | 通過 | 通過（主 session 重跑確認） |
 
 `bash tests/desktop_smoke.sh` 需要桌面 session，整個計畫到目前為止都沒跑過。**每個階段 commit 前，建議請使用者在桌面上跑一次**，特別是第 3 階段（會改 UI 字串，而 `tests/desktop_smoke.js` 會比對 UI 文字）。
 
@@ -272,57 +275,83 @@ Opus 複審結論：可以出貨。它重建 binary 重跑了重現腳本，確�
 
 ---
 
-### 5.2 第 2 階段：成果可用
+### 5.2 第 2 階段：成果可用（完成，commit `5413e2b`）
 
-目標：worktree 模式的 mission 做完後，成果能進到專案；不再無限累積磁碟；派工前就知道 worktree 會缺什麼。
+目標：worktree 模式的 mission 做完後，成果能進到專案；不再無限累積磁碟；派工前就知道 worktree 會缺什麼。主要程式在新檔 `src-tauri/src/room/results.rs`，以及 `runner.rs` 的 `Changes`（由原本的 `source_changes` 重構而來，QA 傳遞與 Apply 共用）。
 
-#### 5.2.1 套用成果到專案（使用者決定：套成未提交變更）
+#### 5.2.1 Apply to project（`ui()` 動作 `apply`）
 
-**問題**：worktree 模式的成果「需自行合併」。`src/Mission.tsx` 的 `MissionFiles` 已能列出 worktree 變更並顯示 diff，但沒有套用動作。
+- 只適用 Git 模式、非進行中、非待核准、worktree 還在、且 worktree 與目前設定的 repo 屬於同一個 Git 倉庫的 mission。該 mission 的 chat 開著時拒絕。
+- 套用內容與 QA 傳遞相同：`git diff --binary <base>` 加上未追蹤的一般檔案，總量上限 8 MiB。
+- 流程：
+  1. 驗證：`git apply --check --binary`；未追蹤檔的目標不得存在；偵測到 submodule（gitlink，mode 160000）就拒絕。
+  2. 備份：把 patch 會動到的每個路徑複製到 `<id>.apply-backup/files/`，保留內容、mode、symlink（不跟隨），原本不存在的路徑記在 `absent`。
+  3. 寫入：一般的 `git apply --binary`（不加 `--index`、`--cached`、`--3way`），再以 `create_new` 複製未追蹤檔。
+  4. 寫入後檢查：`git apply` 在唯讀目錄裡刪不掉檔案時只警告、仍回傳成功，所以要再確認結果。
+  5. 任一步失敗就從備份還原並驗證；還原失敗時保留備份，錯誤訊息給出路徑。成功才刪除備份。
+- 不碰專案的 index、HEAD、refs、stash、hooks；所有 git 呼叫走 `runner.rs` 的強化版 `git()`。
+- 殘留的 `<id>.apply-backup/` 會讓該 mission 的 `can_apply` 變成 false，並在 mission 頁面頂端顯示錯誤與路徑。
+- 「已套用」的判斷（`Changes::held_by`）：專案裡受影響檔案的內容指紋等於 mission 的指紋，或者反向檢查通過且正向檢查失敗；未追蹤檔還要逐位元組相同。否則視為未套用，UI 顯示 Apply again。
+- 指紋內容：base commit，加上每個受影響路徑的可執行位元與完整內容（或 symlink 目標，或不存在 / 目錄的標記）。來源 mission 與其 QA / review 後續 mission 的指紋相同，所以後續 mission 可透過來源被視為已套用。
+- diff 固定加 `--no-color -U3 --full-index`、固定的 `a/` `b/` 前綴等參數，避免使用者的 git 設定弄壞 patch。
 
-**設計（建議）**
+#### 5.2.2 刪除工作區（`ui()` 動作 `discard_workspace`、`workspace_size`）
 
-- 新增 `ui()` 動作 `apply` `{id}`，只適用 Git 模式（`base` 不是 `folder`）且不在執行中的 mission。
-- 取得變更的方式重用 `runner.rs` 的 `source_changes(src, dest, base)`：它已經做「`git diff --binary <base>` ＋ 複製未追蹤的一般檔案」，目前用來把 coding 成果帶進 QA 的 worktree。把 `dest` 換成專案的 repo 目錄（`git_base_dir()`）即可，但要先抽成可預檢的兩步。
-- **先檢查再套用**：`git apply --check --binary`，通過才 `git apply --binary`。`git apply` 預設是全有或全無。未追蹤檔案若目標已存在則拒絕。失敗時回傳哪些檔案衝突，什麼都不改。
-- **注意**：先前跟使用者描述選項時寫的是 `git apply --3way` 且「不動 index」，這兩者矛盾（`--3way` 隱含 `--index`，會動 index）。建議用上面的「check 後一般 apply」達成「只改工作區」；若要 3-way 合併能力，需另外處理 index，並先跟使用者確認。
-- 專案的 HEAD 可能已超過 mission 的 `base`，工作區也可能是髒的（`excludes_changes=1`）。這些情況交給 `git apply --check` 判斷，不要自己猜。
-- 記錄事件 `applied`；UI 顯示「已套用」。重複套用會因為變更已存在而被 `--check` 擋下。
-- `failed` / `interrupted` 的 mission 也可套用（就是現在的 Recovered files），但 UI 要標示內容未經驗證。
-- UI：`MissionFiles` 區塊加「Apply to project」按鈕，按下先顯示將改動的檔案清單與確認對話框。
+- `git worktree remove --force <dir>`；若 Git 已不認得該 worktree，確認路徑確實在該 room 的 `worktrees/` 內後手動刪除，再呼叫一次 `git worktree remove --force` 以移除登記。**不使用 `git worktree prune`**（它會清掉使用者自己其他暫時失效的 worktree 登記，已重現會造成 staged 內容遺失）。
+- 擁有該 worktree 的 repo 由 worktree 自己的 `--git-common-dir` 決定，找不到才退回目前設定的 repo。
+- 拒絕條件：進行中或待核准；chat 開著；舊行程還在關閉；是另一個進行中或待核准 mission 的 `source`；有未套用的變更而沒有 `confirm_unapplied`。submodule 變更一律算未套用。
+- 被 gitignore 的檔案不算未套用，但 `job` 動作會回報數量（上限顯示「More than 1000」），兩個刪除對話框都會提到。
+- 封存時可勾選「一併刪除工作區」（預設不勾）；mission 頁面另有 Delete workspace 按鈕。
+- 保留 log、session、activity 檔案；殘留的 apply 備份不會被刪。
+- `management.rs` 的 `forget`（移除專案）會清掉該 room 的 worktree，保留 `project.sqlite3`。chat 還開著的 worktree 會保留；清理失敗不會擋住移除。`src/Management.tsx` 的確認文字已改成說明會刪除 mission 工作區與未套用的變更。
+- 大小：`job` 動作回報單一 worktree 的大小（走訪上限 100,000 個項目，不跟隨 symlink，進行中的 mission 不計算）；整個 room 的總和由獨立的 `workspace_size` 動作提供，不放在 5 秒一次的 `view` 裡。
 
-**測試**：乾淨套用；專案同檔已改且衝突時拒絕且不留半套；未追蹤檔衝突；Folder 模式拒絕；執行中拒絕。
+#### 5.2.3 派工前的 workspace 警告
 
-#### 5.2.2 Worktree 與 job 檔案清理
+- Git 模式下列出「專案裡有、但 worktree 不會有」的東西：未提交的已追蹤變更、頂層未追蹤項目、頂層被忽略項目、深度 2 以內含自己 `.git` 的目錄，以及 task / acceptance 文字中提到、存在於專案但不在 base commit 裡的路徑。
+- 存在 `work.warnings`（JSON 字串陣列；遷移 `user_version` 4 → 5）。在建立 mission 與核准時計算，**在資料庫交易之外**計算，`git status` 有 4 秒上限；任何錯誤或逾時都當作沒有警告，絕不讓派工失敗。
+- 名稱有長度上限、去除控制字元、以 JSON 引號包住並標示為資料。
+- 出現在：`delegate` 與 `handoff_get` 的回傳、worker 的 prompt、mission 頁面與核准卡片。
+- `rpc.rs` 的 `MAIN_GUIDE` 加了一句：回傳帶有 workspace 警告且任務需要那些路徑時，告知使用者（先 commit，或改用 Folder 模式），不要重試。測試裡 `MAIN_GUIDE` 與 startup 文字的大小上限因此調高（1400 → 1500、3400 → 3550）。
 
-**問題**：沒有任何清理。每個 mission 留下 `rooms/<project>/worktrees/<id>/` 以及 `<id>.log`、`.log.prev`、`.session`、`.activity.json`、`.lock`、`.pid`、`.invalid-response`、response 與 schema 檔。
+#### 5.2.4 Review 紀錄
 
-**設計（建議）**
+第一輪 Opus review（修完再出貨）找到的主要問題，都已修正並有測試：
 
-- 新增 `ui()` 動作刪除工作區（例如 `discard_workspace` `{id}`）：在 `worktrees.lock` 下執行 `git worktree remove --force <dir>`，再 `git worktree prune`。
-- 拒絕條件：mission 在執行或排隊中；有 chat tmux session；是某個進行中 review / qa 的 `source`；有未套用的變更且使用者沒有明確確認。
-- 封存時詢問是否一併刪除工作區，並顯示大小。不做自動過期刪除（保留證據優先），除非使用者要求。
-- 刪除後，Resume、Chat in terminal、Apply 都必須變成不可用（`resumable`、`chat()` 已檢查目錄存在，確認訊息合理）。
-- `management.rs` 的 `forget`（移除專案）目前保留 `rooms/<id>` 給 memory 匯入用；移除專案時應清掉該 room 的 worktrees，但保留 `project.sqlite3`。
-- room 檢視顯示工作區佔用的磁碟空間。
-- log 與 session 檔保留（很小，而且是證據）；只在刪除工作區時一併處理或維持不動，擇一並寫清楚。
+1. 嚴重（已重現）：`git apply` 寫入中途失敗會刪掉使用者檔案，而程式回報「nothing was modified」→ 改成備份與還原。
+2. 高（已重現）：`git worktree prune` 破壞使用者無關的 worktree 登記 → 拿掉。
+3. 高（已重現）：submodule 變更套用後實際沒改卻回報成功，之後可不經確認刪除 → 拒絕並一律視為未套用。
+4. 中高（已重現）：套用後使用者把專案改回去，仍被視為已套用 → 改成確認專案仍保有成果。
+5. 其餘：只寫到忽略目錄的成果被當成沒有變更；無法讀取變更時 Apply 按鈕無聲消失；檔案變目錄的情況訊息誤導；使用者 git 設定弄壞 diff；複製新檔的覆蓋競爭；警告計算佔著資料庫寫入鎖；chat 開著仍可 Apply；套用成功但記錄失敗時回報錯誤。
 
-#### 5.2.3 派工前檢查
+第二輪複審：備份與還原在以下情況都完整還原（內容、mode、symlink 目標、index 一致）：唯讀目錄加使用者未提交修改；required smudge filter 失敗；同時含 rename、刪除、檔案與目錄互換、新巢狀目錄、symlink 變更、mode 變更的失敗 patch；專案目錄被換成指向外部的 symlink（拒絕，沒有讀寫到專案外）。它另外找到兩個小問題（只改 mode 或重複內容時仍誤判為已套用；殘留備份在 mission 頁面看不到），也都已修正。
 
-**問題**：worktree 從 `base` commit 建立，不包含未提交變更、未追蹤檔、gitignore 的檔、以及巢狀 repo。真實案例是 worker 進去後發現沒有 `AITeam/` 而 blocked。
+Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢查、不 prune、「仍保有成果」檢查、submodule 拒絕之後，各自都有測試會失敗。
 
-**設計（建議）**
+#### 5.2.5 未驗證與已接受的風險
 
-- 在 `prepare_workspace`（Git 模式）收集「專案裡有、但 worktree 不會有」的清單：頂層未追蹤與被忽略的項目（`git status --porcelain --ignored`，只取頂層，設上限）、含有自己 `.git` 的子目錄。
-- 把清單放進 `delegate` 的回傳（例如 `workspace_warnings`），讓 Main 在派工當下就知道；也放進 worker 的 prompt（現在只有一句「原專案可能有未提交的工作被排除」）。
-- 對 task 文字裡像路徑的字串做檢查：專案裡存在但 `base` commit 裡沒有（`git cat-file -e <base>:<path>`）就加警告。這是啟發式，只警告、不阻擋。
-- `rpc.rs` 的 `MAIN_GUIDE` 加一句：收到 workspace 警告且任務需要那些路徑時，改請使用者切到 Folder 模式或先 commit。
-- UI：待核准的 mission 顯示這些警告。
-- **待確認（§3.3 第 2 題）**：每個專案的 setup 指令。只能由使用者在 UI 設定，存在 `room_workspace`，建立 worktree 後在其中執行，有 timeout，輸出寫進 mission log。
+未驗證：
 
-#### 5.2.4 選做：Folder 模式的事前快照
+- 新 UI 在 App 裡的實際畫面（Apply、Apply again、Delete workspace、封存勾選、未完成套用的警示）。
+- 套用中途行程被殺或磁碟滿；真實 Git LFS；真實 tmux chat 擋下刪除與套用；4 秒逾時實際觸發；`create_new` 的競爭情況。
+- 真實模型是否照 `MAIN_GUIDE` 新增的那句話處理 workspace 警告。
 
-Folder 模式直接改專案檔案且「不建立備份」。可在寫入型 mission 開始前記錄 `git stash create` 的 hash（不會改動工作區）與未追蹤檔清單，提供還原。優先度低；若做，要先確認使用者想要。
+已接受的風險：
+
+- 還原不保留檔案擁有者、延伸屬性、hard link。
+- 還原的瞬間使用者剛好存檔，還原會蓋掉那次存檔（時間窗極短）。
+- 超過 8 MiB 的變更無法套用，刪除該工作區需要確認。
+- 刪除工作區會連同其中被 gitignore 的檔案一起刪除（例如寫到忽略目錄的報告）。
+- `node_modules/`、`target/` 這類被忽略目錄幾乎每次派工都會產生警告。
+- 內容過濾器或 CRLF 轉換讓反向檢查失敗時，會被視為未套用而要求確認（安全的方向）。
+- 刪除工作區與同時核准 QA 或開啟 chat 之間的競爭沒有鎖；QA mission 會乾淨地失敗。
+- `prepare_workspace` 裡原有、沒有逾時的 `git status` 仍在交易內執行（第 2 階段之前就存在）。
+- mission 頁面若在套用進行中載入，可能短暫顯示「未完成套用」的警示，重新載入後消失。
+
+#### 5.2.6 沒做的項目
+
+- **每個專案的 setup 指令**：等使用者決定（§3.3 第 2 題）。
+- **Folder 模式的事前快照**：Folder 模式直接改專案檔案且不建立備份。可在寫入型 mission 開始前記錄 `git stash create` 的 hash（不會改動工作區）與未追蹤檔清單，提供還原。優先度低；若做，要先確認使用者想要。
 
 ---
 
@@ -444,7 +473,7 @@ Folder 模式直接改專案檔案且「不建立備份」。可在寫入型 mis
 
 **E. 取代與撤銷**
 
-- `memory` 表加 `supersedes`（指向被取代的 id）、`updated`、`verified_by`；`status` 增加 `superseded`。遷移 `user_version` 4 → 5（第 1 階段用掉了 4）。`schema.sql` 是 `CREATE TABLE IF NOT EXISTS`，新增欄位要用 `ALTER TABLE` 並容許欄位已存在，照第 1 階段 3 → 4 的寫法。
+- `memory` 表加 `supersedes`（指向被取代的 id）、`updated`、`verified_by`；`status` 增加 `superseded`。遷移 `user_version` 5 → 6（第 1 階段用掉了 4，第 2 階段用掉了 5）。`schema.sql` 是 `CREATE TABLE IF NOT EXISTS`，新增欄位要用 `ALTER TABLE` 並容許欄位已存在，照第 1 階段 3 → 4 的寫法。
 - `memory_write` 接受選填的 `supersedes`。規則建議：新的一筆被 verified 時，舊的才變 `superseded`；模型不能單方面讓 verified 的記憶失效。
 - UI 可由人直接「Retire」任何記憶（包括 verified）。
 
@@ -582,6 +611,8 @@ Folder 模式直接改專案檔案且「不建立備份」。可在寫入型 mis
 - `rooms/<project id>/project.sqlite3`：該專案的 room 資料庫（WAL）。
 - `rooms/<project id>/worktrees/<work id>/`：Git 模式 mission 的隔離工作區。
 - `rooms/<project id>/<work id>.{log,log.prev,session,activity.json,lock,pid}`：每個 mission 的檔案。
+- `rooms/<project id>/<work id>.applied`：套用成果時記下的內容指紋。
+- `rooms/<project id>/<work id>.apply-backup/`：套用前的備份（`files/` 是原檔，`absent` 是原本不存在的路徑）。成功後刪除；**若殘留，代表某次套用沒有完成，裡面可能是使用者檔案的唯一副本，程式不會自動刪除**。
 - `worker-profile.json`：預設 worker 模型設定。
 - `turns/`：筆記 Stop hook 的標記（第 4 階段會移除）。
 
@@ -607,6 +638,7 @@ Folder 模式直接改專案檔案且「不建立備份」。可在寫入型 mis
 | `room/chat.rs` | 以互動方式接續 worker 的原生 session |
 | `room/progress.rs` | peer token、`project_progress`、startup 快照 |
 | `room/activity.rs` | 工具步驟摘要、`inspect_work`、Recovered files |
+| `room/results.rs` | 第 2 階段新增：workspace 警告、Apply to project、刪除工作區、大小統計、移除專案時的清理 |
 | `room/db.rs` | 手寫 SQLite FFI |
 | `notes.rs`、`agents.rs` | Markdown 筆記 hook、模型 profile 與 flag |
 | `management.rs`、`management/schedule.rs` | 專案清單、排程檢查 |
