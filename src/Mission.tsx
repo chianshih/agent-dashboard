@@ -1,3 +1,5 @@
+import { Review } from "./Review";
+import { Files } from "./Files";
 import { FolderActions } from "./Desk";
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -141,7 +143,8 @@ function ApplyMission({ work, project, reload, fail }: {
   </>;
 }
 
-function MissionFiles({ path, work, project, reload, fail }: {
+function MissionFiles({ path, work, project, reload, fail, reply }: {
+  reply?: (message:string)=>void;
   path: string; work: Handoff; project: number; reload: () => void; fail: (message: string) => void;
 }) {
   const { state, id, recovery } = work;
@@ -170,9 +173,7 @@ function MissionFiles({ path, work, project, reload, fail }: {
     invoke<string>("git_diff", {path, file: selected, staged})
       .then((text) => {
         if (!live) return;
-        const body = file?.work === "?" && /\.md$/i.test(selected)
-          ? text.match(/^@@ .*@@.*\n([\s\S]*)/m)?.[1] : undefined;
-        setPatch(body === undefined ? text : body.replace(/^\+/gm, ""));
+        setPatch(text);
       })
       .catch((e) => { if (live) setPatch(String(e)); });
     return () => { live = false; };
@@ -192,7 +193,7 @@ function MissionFiles({ path, work, project, reload, fail }: {
             <Icon kind="report"/><span>{file.file}</span>
             <small>{recovered.has(file.file) ? "Recovered" : file.work === "?" ? "New" : (file.index + file.work).trim()} {selected === file.file ? "▾" : "▸"}</small>
           </button>
-          {selected === file.file && <pre>{patch}</pre>}
+          {selected === file.file && <Review file={selected} text={patch} reply={reply}/>}
         </div>
       ))}
     {files && files.length > 100 && <small>Showing the first 100 files</small>}
@@ -209,7 +210,7 @@ function Evidence({ text }: {text: string}) {
 export function WorkerPane({ worker, chat, review }: {
   review: () => void;
   worker: WorkerTab;
-  chat: (profile: Profile, worktree: string) => void;
+  chat: (profile: Profile, worktree: string, draft?:string) => void;
 }) {
   const [revision, reload] = useState(0);
   const [copying, setCopying] = useState(false);
@@ -282,6 +283,7 @@ export function WorkerPane({ worker, chat, review }: {
             {stopped && <button disabled={starting} onClick={() => restart("retry")}
               title={reviewOnly ? "Run Main's review of the saved result again" : "Start a new run of the same assignment"}>
               {reviewOnly ? "Retry review" : "Retry from scratch"}</button>}
+            {work.worktree && !work.discarded && <Files root={work.worktree} source={{project:worker.project,mission:worker.id}} locked={active} changed={()=>reload(n=>n+1)}/>}
             {work.worktree && !work.discarded && <FolderActions path={work.worktree}/>}
             {active ? <small>Chat available after review</small> : work.chat_error ? (
               <small>{work.chat_error}</small>
@@ -344,7 +346,8 @@ export function WorkerPane({ worker, chat, review }: {
               <p>This mission uses the project folder directly. Changes may already be present even if the mission failed.</p>
               <code>{work.worktree}</code>
             </div>}
-            {work.base !== "folder" && work.worktree && work.state !== "queued" && <MissionFiles path={work.worktree}
+            {work.base !== "folder" && work.worktree && work.state !== "queued" && <MissionFiles key={revision} path={work.worktree}
+              reply={active||work.chat_error||work.discarded?undefined:message=>chat(profileOf(work),work.worktree!,message)}
               work={work} project={worker.project} reload={() => reload((n) => n + 1)} fail={setError}/>}
             {work.evidence && <Evidence text={work.evidence}/>}
           </div>

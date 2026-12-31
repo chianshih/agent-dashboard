@@ -1,0 +1,260 @@
+dialog.fileDesk[open] {
+  display: flex;
+  flex-direction: column;
+  width: 96vw;
+  height: 91vh;
+  max-width: none;
+  max-height: none;
+  padding: 14px;
+  gap: 10px;
+  overflow: hidden;
+}
+.fileBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.fileBar small {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  min-width: 60px;
+}
+.fileGrid {
+  display: grid;
+  grid-template-columns: clamp(155px, 21vw, 320px) 1fr;
+  gap: 14px;
+  min-height: 0;
+  flex: 1;
+}
+.fileListPane,
+.fileContent,
+.codeViewer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+  overflow: hidden;
+}
+.fileListPane small {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.fileListPane > div:last-child {
+  overflow: auto;
+}
+.fileListPane > div:last-child button {
+  width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: none;
+  padding: 6px;
+}
+.fileListPane span {
+  color: var(--accent);
+}
+.fileViews {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 6px;
+}
+.fileViews > textarea,
+.filePreview {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 1px solid var(--line);
+  background: #151820;
+  color: inherit;
+  overflow: auto;
+}
+.fileViews > textarea {
+  padding: 12px;
+  white-space: pre;
+  font:
+    14px/1.6 "JetBrains Mono",
+    monospace;
+  tab-size: 4;
+}
+.filePreview img,
+.filePreview canvas {
+  display: block;
+  max-width: 100%;
+  margin: 12px auto;
+}
+.filePreview > .fileBar,
+.codeViewer > .fileBar {
+  padding: 8px;
+}
+.markdown {
+  max-width: 850px;
+  padding: 8px 24px 30px;
+  margin: auto;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.markdown pre,
+.markdown code {
+  background: #202530;
+  overflow: auto;
+  padding: 4px;
+  border-radius: 4px;
+}
+.markdown table {
+  border-collapse: collapse;
+}
+.markdown td,
+.markdown th {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
+.markdown h3 {
+  text-transform: none;
+  letter-spacing: normal;
+  color: inherit;
+}
+.codeViewer {
+  height: 100%;
+}
+.codeViewer pre {
+  display: flex;
+  position: relative;
+  overflow: auto;
+  margin: 0;
+  font:
+    14px/1.6 "JetBrains Mono",
+    monospace;
+  tab-size: 4;
+  white-space: pre;
+}
+.codeViewer code,
+.codeViewer .gutter {
+  font: inherit;
+}
+.codeViewer .gutter {
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+  margin: 0 16px;
+}
+.codeViewer i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1.6em;
+  background: #e9ca6230;
+  pointer-events: none;
+}
+
+.reviewDiff {
+  margin: 10px 0;
+  font-size: 0.93em;
+  min-width: 0;
+}
+.reviewDiff > .fileBar {
+  margin: 6px 0;
+}
+.reviewDiff pre span {
+  display: block;
+}
+.reviewDiff pre span:is(.added, .removed, .context) {
+  cursor: pointer;
+}
+.reviewDiff pre span:is(.added, .removed, .context):hover,
+.splitDiff button:hover {
+  background: #374359;
+}
+.missionFiles .reviewDiff pre span:is(.added, .removed, .context)::before {
+  content: attr(data-old);
+  display: inline-block;
+  width: 5ch;
+  color: var(--muted);
+}
+.missionFiles .reviewDiff pre span.added::before {
+  content: attr(data-new);
+}
+.splitDiff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: #13161c;
+  font:
+    13px/1.6 "JetBrains Mono",
+    monospace;
+  max-height: 50vh;
+  overflow: auto;
+}
+.splitDiff .pair {
+  display: contents;
+}
+.splitDiff .wide {
+  grid-column: 1/-1;
+  color: var(--muted);
+  background: #252c37;
+  overflow-wrap: anywhere;
+}
+.splitDiff b,
+.splitDiff .wide {
+  padding: 3px 8px;
+}
+.splitDiff button {
+  display: flex;
+  align-items: flex-start;
+  border-radius: 0;
+  border: none;
+  border-right: 1px solid var(--line);
+  white-space: pre-wrap;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font: inherit;
+  padding: 1px 5px;
+  tab-size: 4;
+}
+.splitDiff small {
+  min-width: 4ch;
+  color: var(--muted);
+  text-align: right;
+  margin-right: 1ch;
+}
+.reviewDiff .removed {
+  color: #ffa6a3;
+  background: #482a344f;
+}
+.reviewDiff .added {
+  color: #9fe6bf;
+  background: #23573c50;
+}
+.reviewNote,
+.feedbackDraft {
+  display: grid;
+  padding: 10px;
+  gap: 6px;
+  background: #27303c;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.reviewNote {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.reviewNote textarea,
+.feedbackDraft textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 4em;
+  font: inherit;
+  color: inherit;
+  background: #171a22;
+  border: 1px solid var(--line);
+  padding: 6px;
+}
+.feedbackDraft {
+  max-height: 50%;
+  overflow: auto;
+}

@@ -1,6 +1,7 @@
 mod agents;
-mod desktop;
 mod cost;
+mod desktop;
+mod files;
 mod git;
 mod history;
 mod management;
@@ -18,6 +19,7 @@ use std::{
 use tauri::{ipc::Channel, Manager, State};
 
 struct Session {
+    cwd: PathBuf,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn ChildKiller + Send + Sync>,
@@ -186,6 +188,9 @@ fn start(
         cmd.env_remove("TMUX");
         cmd.args(["-L", SOCKET, "-T", "RGB", "-f", "/dev/null"]);
         if mode == "attach" {
+            if let Some(project) = worker_project {
+                cwd = room::file_root(project, &key, false)?;
+            }
             cmd.args(["attach-session", "-t", &target]);
         } else {
             cmd.args(["new-session", "-A", "-s", &target, "--"]);
@@ -262,7 +267,8 @@ fn start(
         }
         cmd
     };
-    cmd.cwd(cwd);
+    let cwd = cwd.canonicalize().map_err(error)?;
+    cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
     // The dashboard launcher may disable colors for its own logs.
     cmd.env_remove("NO_COLOR");
@@ -273,6 +279,7 @@ fn start(
     map.insert(
         id,
         Session {
+            cwd,
             master: pair.master,
             writer,
             child: child.clone_killer(),
@@ -463,6 +470,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            files::files_list, files::files_read, files::files_save,
             desktop::alert, desktop::open_folder,
             management::manage_projects,
             room::project_room,

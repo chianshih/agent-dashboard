@@ -1,3 +1,5 @@
+import { sessionState, type Status, type Signal } from "./sessionState";
+import { Files } from "./Files";
 import { Desk, FolderActions } from "./Desk";
 import { terminalTools } from "./terminalTools";
 import { Management, type Board } from "./Management";
@@ -45,16 +47,6 @@ type Entry = {
   updated: number;
   available: boolean;
 };
-type Status =
-  | "Failed"
-  | "Permission"
-  | "Completed"
-  | "Starting"
-  | "Working"
-  | "Waiting"
-  | "Idle"
-  | "Ended"
-  | "Error";
 const basename = (path: string) => path.split("/").filter(Boolean).pop() || "/";
 
 let nextId = 1;
@@ -97,7 +89,13 @@ function Pane({
   visible = active,
   position,
   activate,
+  draft,
+  displayed,
+  setDraft,
 }: Tab & {
+  displayed?:Status;
+  draft?:string;
+  setDraft?:(value:string|undefined)=>void;
   prefs: Preferences;
   visible?: boolean;
   position?: number;
@@ -365,10 +363,19 @@ function Pane({
       hidden={!visible}
       className={mode === "shell" ? "shellPane" : "claudePane"}
     >
+      {draft!==undefined&&setDraft&&<div className="feedbackDraft">
+        <b>Review feedback · check the session before pasting</b>
+        <textarea value={draft} aria-label="Review feedback" onChange={e=>setDraft(e.target.value)}/>
+        <div className="fileBar"><button disabled={!draft.trim()||["Starting","Ended","Error"].includes(status)} onClick={()=>{
+          if(!terminal.current)return;
+          terminal.current.paste(draft.replace(/[\x00-\x1f\x7f-\x9f]+/g," "));
+          setDraft(undefined);terminal.current.focus();
+        }}>Paste without sending</button><button onClick={()=>setDraft(undefined)}>Dismiss</button></div>
+      </div>}
       <div ref={host} className="terminal" />
       {(mode !== "shell" || !["Starting", "Connected"].includes(status)) && (
         <footer>
-          <strong>{status}</strong> {worktree ?? path}
+          <strong>{displayed && !["Starting","Error"].includes(displayed) ? displayed : status}</strong> {worktree ?? path}
         </footer>
       )}
     </section>
@@ -446,6 +453,10 @@ function App() {
     [provider],
   );
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const [drafts,setDrafts]=useState<Record<string,string|undefined>>({});
+  function draftFor(session:string,message?:string){
+    setDrafts(prev=>({...prev,[session]:message}));
+  }
   const [board,setBoard] = useState<Board>();
   const [styles,styleTab] = useState<Record<string,{pin?:boolean;color?:string}>>(()=>saved("tabStyles",{}));
   useEffect(()=>localStorage.setItem("tabStyles",JSON.stringify(styles)),[styles]);
@@ -455,6 +466,7 @@ function App() {
   useEffect(() => {
     localStorage.setItem("detachedMissions", JSON.stringify(detachedMissions));
   }, [detachedMissions]);
+  const [workersReady, setWorkersReady] = useState(false);
   const [workers, setWorkers] = useState<WorkerTab[]>([]);
   const [selectedWorker, setSelectedWorker] = useState<WorkerTab>();
   const [hiddenMissions, setHiddenMissions] = useState<string[]>(() => saved("hiddenMissions", []));
@@ -476,7 +488,7 @@ function App() {
     async function refreshWorkers() {
       try {
         const items = await invoke<WorkerTab[]>("project_workers");
-        if (!disposed) setWorkers(items);
+        if (!disposed) {setWorkers(items);setWorkersReady(true);}
       } catch (e) {
         console.warn("Worker views unavailable", e);
       } finally {
@@ -567,7 +579,7 @@ function App() {
   const [initialized, setInitialized] = useState(false);
   const known = initialized && !pollError;
   const detached = background.filter((w) => known && live.includes(w.session));
-  const [activity, setActivity] = useState<Record<string, [string, number, string, boolean]>>(
+  const [activity, setActivity] = useState<Record<string, Signal>>(
     {},
   );
   const [clock, tick] = useState(Date.now);
@@ -577,7 +589,7 @@ function App() {
     async function poll() {
       try {
         const result =
-          await invoke<Record<string, [string, number, string, boolean]>>("activity");
+          await invoke<Record<string, Signal>>("activity");
         if (!disposed) {
           setActivity(result);
           tick(Date.now());
@@ -611,33 +623,8 @@ function App() {
     if (!t && !live.includes(w.session)) continue;
     const raw = t ? screen[t.id] : undefined;
     const [signal, at] = activity[w.session] ?? ["", 0];
-    const fresh = activity[w.session]?.[3] && clock - at < 30000;
     const prev = previous.current.get(w.session);
-    let state: Status = raw ?? "Starting";
-    if (
-      raw !== "Ended" &&
-      raw !== "Error" &&
-      (fresh || (raw !== "Failed" && raw !== "Permission" && raw !== "Waiting"))
-    ) {
-      if (["working", "running", "busy"].includes(signal)) state = "Working";
-      if (["waiting", "waiting_for_input", "needs_input"].includes(signal))
-        state = "Waiting";
-      if (
-        ["permission", "permission_prompt", "waiting_for_permission"].includes(
-          signal,
-        )
-      )
-        state = "Permission";
-      if (["error", "failed"].includes(signal)) state = "Failed";
-      if (signal === "ended") state = "Ended";
-      if (signal === "idle") state = "Idle";
-      if (
-        state === "Idle" &&
-        (prev?.state === "Working" ||
-          (prev?.state === "Completed" && clock - prev.since < 30000))
-      )
-        state = "Completed";
-    }
+    const state = sessionState(raw,activity[w.session],prev,clock);
     if (t) states[t.id] = state;
     const since =
       prev?.state === state
@@ -1666,7 +1653,7 @@ function App() {
               {attention.length ? attention.length + " new" : "⇧ Ctrl K"}
             </kbd>
           </button>
-          <Desk board={board} ready={initialized} folders={folders} workers={workers} sessions={summaries}
+          <Desk board={board} ready={initialized&&workersReady} folders={folders} workers={workers} sessions={summaries}
             project={project=>requestReview({project})} mission={selectWorker}
             session={key=>{const w=workspace.find(w=>w.session===key); if(w)open(w.path,key,w.name)}}
             folder={dir=>open(dir)}/>
@@ -1992,7 +1979,8 @@ function App() {
               ＋
             </button>
             {current && !history && !worker && (
-              <GitPanel
+              <><Files key={current.id} root={current.worktree??current.path} source={{session:current.id}}/>
+              <GitPanel reply={message=>draftFor(current.session,message)}
                 key={current.worktree ?? current.path}
                 path={current.worktree ?? current.path}
                 openProject={(folder) =>
@@ -2003,7 +1991,7 @@ function App() {
                     current.provider ?? "claude",
                   )
                 }
-              />
+              /></>
             )}
             {folded && <button onClick={showWorkspace}>Workspace</button>}
             {current && !history && !worker && (
@@ -2109,8 +2097,10 @@ function App() {
               </div>
             ) : worker ? (
               <WorkerPane key={worker.id} worker={worker} review={() => requestReview({ project: worker.project })}
-                chat={(profile, worktree) => open(worker.path, worker.id, worker.role + " · Chat " + worker.id.slice(0, 6),
-                  profile.provider, undefined, undefined, { project: worker.project, worktree })} />
+                chat={(profile, worktree, draft) => {
+                  if(draft)draftFor(worker.id,draft);
+                  open(worker.path, worker.id, worker.role + " · Chat " + worker.id.slice(0, 6),
+                  profile.provider, undefined, undefined, { project: worker.project, worktree });}} />
             ) : current ? (
               <aside
                 hidden={!details}
@@ -2225,6 +2215,7 @@ function App() {
             >
               {tabs.map((t) => (
                 <Pane
+                  displayed={states[t.id]} draft={drafts[t.session]} setDraft={value=>draftFor(t.session,value)}
                   prefs={prefs}
                   visible={
                     !history && !worker &&

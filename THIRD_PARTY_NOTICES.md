@@ -10,7 +10,7 @@ The .deb installs notices in `/usr/share/doc/agent-dashboard/`.
 - `COPYRIGHT-library.html` contains the Rust standard library notices from the build toolchain.
 - `mpl-source/` contains the corresponding unmodified source archives for the MPL-2.0 crates. Each .crate file is a gzip-compressed tar archive. The checksums are verified against `src-tauri/Cargo.lock`. You may obtain and use these sources under the [Mozilla Public License 2.0](licenses/MPL-2.0.txt).
 
-The packaging script reads the production npm packages and the Rust release dependency tree. See [package-lock.json](package-lock.json) and [Cargo.lock](src-tauri/Cargo.lock) for pinned dependencies. The frontend includes React, React DOM, Scheduler, xterm.js, the fit addon, the Tauri API and JetBrains Mono. JetBrains Mono is distributed under the SIL Open Font License 1.1.
+The packaging script reads the production npm packages and the Rust release dependency tree. See [package-lock.json](package-lock.json) and [Cargo.lock](src-tauri/Cargo.lock) for pinned dependencies. The frontend includes React, React DOM, Scheduler, xterm.js, the fit and search addons, React Markdown, remark-gfm, highlight.js, Mermaid, PDF.js, the Tauri API and JetBrains Mono. JetBrains Mono is distributed under the SIL Open Font License 1.1.
 
 ## Supplemental upstream texts
 

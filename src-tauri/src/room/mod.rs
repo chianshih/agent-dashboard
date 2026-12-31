@@ -934,6 +934,18 @@ pub fn room_worker_default(profile: Profile, initialize: bool) -> Result<()> {
 pub use rpc::serve;
 pub use runner::{recover, run};
 
+pub fn file_root(project: u64, id: &str, write: bool) -> Result<PathBuf> {
+    let room = Room::open(&management::storage()?, project, None)?;
+    let job = room.work(id)?;
+    if field(&job, "base").is_empty() || job["role"] == "decision" {
+        return Err("No mission workspace".into());
+    }
+    if write && matches!(field(&job, "state"), "queued" | "running" | "review_queued" | "reviewing") {
+        return Err("Wait for Main review before editing".into());
+    }
+    room.session_dir(&job)
+}
+
 #[tauri::command]
 pub async fn project_workers() -> Result<Value> {
     tauri::async_runtime::spawn_blocking(move || {

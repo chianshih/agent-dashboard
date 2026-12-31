@@ -45,11 +45,22 @@ def notices(doc):
     for name, info in sorted(packages.items()):
         if not name or info.get("dev"):
             continue
+        # PDF.js uses these optional native bindings only in Node.
+        if name.startswith("node_modules/@napi-rs/canvas"):
+            continue
         directory = ROOT / name
         manifest = json.loads((directory / "package.json").read_text())
         if manifest["version"] != info["version"]:
             raise ValueError(f"Version mismatch for {name}. Run npm ci.")
-        yield from license_texts(directory, f"{manifest['name']} {manifest['version']}")
+        label = f"{manifest['name']} {manifest['version']}"
+        if manifest["name"] in {"fastdom", "strictdom"}:
+            # These packages ship the MIT text at the end of README.md.
+            text = (directory / "README.md").read_text().partition("## License")[2]
+            if "Permission is hereby granted" not in text:
+                raise ValueError(f"Missing license for {label}")
+            yield label, text.strip()
+        else:
+            yield from license_texts(directory, label)
 
     rust = Path(output("rustc", "--print", "sysroot")) / "share/doc/rust/COPYRIGHT-library.html"
     shutil.copyfile(rust, doc / rust.name)
@@ -127,6 +138,7 @@ Architecture: {arch}
 Maintainer: Agent Dashboard <54933574+chianshih@users.noreply.github.com>
 Installed-Size: {output('du', '-sk', usr).split()[0]}
 Depends: {', '.join(dependencies)}
+Recommends: libnotify-bin, xdg-utils
 Description: Desktop workspace for Claude Code and Codex (prototype)
  Manage terminal sessions, project memory and delegated tasks.
  Install and authenticate your preferred AI CLI separately.

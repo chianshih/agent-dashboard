@@ -1,6 +1,6 @@
 # Agent Dashboard Harness 改善計畫（交接文件）
 
-最後更新：2026-12-31 ｜ 分支：`harness-reliability` ｜ 撰寫者：Claude（Fable 5.2，主 session）
+最後更新：2026-12-31 ｜ 分支：`harness-reliability` ｜ 原計畫：Claude（Fable 5.2）｜ P1、P2 整合：Codex
 
 這份文件讓接手的人或 model 不需要原對話就能繼續。內容分成：現況、背景證據、工作約定、已定案與待定決策、六個階段的詳細規格、驗證方式、風險與附錄。
 
@@ -14,9 +14,9 @@
 | --- | --- | --- |
 | 1 | 派工迴圈可靠度：結構化輸出、容錯解析、timeout、Resume / Retry | **完成**，已 commit（`1233b88`）。兩輪 Opus review 通過；只用 mock CLI 驗證 |
 | 2 | 成果可用：套用回專案、worktree 清理、派工前檢查 | **完成**，已 commit（`5413e2b`）。兩輪 Opus review 加一輪小修正；只用 mock CLI 與 scratch repo 驗證 |
-| 3 | 狀態偵測改用 hook、桌面通知、英文用語統一 | 3A（P1）已實作，驗證見 §0.1 |
-| 3B | P2 成果審查與檔案工作區 | 接續 3A |
-| 4 | Memory 收斂成 SQLite 單一來源 | 未開始 |
+| 3A | P1 效率、狀態 hook、桌面通知、英文用語整理 | 已完成（`4b7477b`），驗證見 §0.1 |
+| 3B | P2 成果審查與檔案工作區 | 已完成，驗證見 §0.1 |
+| 4 | Memory 收斂成 SQLite 單一來源 | 下一個階段，未開始 |
 | 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 未開始；有一題待使用者決定 |
 | 6 | 工程面：CI、CLI 相容性檢查、成功率指標、價格表、AGENTS.md | 未開始 |
 
@@ -36,11 +36,13 @@
 
 3A 驗證（2026-12-31）：工作區 86 通過、6 略過，獨立 index 84 通過、6 略過，tsc、mock room 與桌面 smoke 通過。桌面測試新增搜尋、Inbox、置頂與配色檢查。未實測實際通知中心點擊、實體拖放、VS Code 啟動或真實 provider。Hook 事件依據 [Claude Code 文件](https://code.claude.com/docs/en/hooks)，以 Dashboard key 綁定，包含原生 ID 不同的 Mission 對話。Codex 維持畫面退路。§5.3.4 仍待定。
 
+3B 驗證（2026-12-31）：工作區 Rust 87 通過、6 略過。從 index 匯出到獨立目錄，離線 npm ci、前端建置、Rust 85 通過、6 略過、mock room 通過。兩個測試的差異是工作區原有的費用修改。桌面 smoke 使用私有 tmux、假 CLI 和暫存 Git 專案，驗證語法高亮、圖片、PDF 畫布、Markdown、Mermaid、Live 編輯、取消捨棄、儲存、Diff 對照及留言草稿、Mission hook、接回對話後的工作區、重啟。無付費模型呼叫。未涵蓋所有 PDF 字型、複雜圖表、實際拖放與外部應用程式。檔案限制與操作方式見 [使用手冊](USER_GUIDE.md)。
+
 **接手後的第一件事**（依序）：
 
 1. 用 `git log --oneline` 和 `git status` 確認目前在哪個階段。工作區裡未提交的 `cost`、`git/message`、`DailyCost`、`GitPanel`、`desktop_smoke`、`USER_GUIDE` 改動是使用者自己的，不要 commit（見 §2.2）。
 2. 重跑 §4 的驗證指令，確認基準線是綠的。
-3. 從狀態表中「下一個要做」的階段開始，照 §2.1 的流程進行。
+3. 下一階段是 Step 4，參考 §5.4。開始前先核對 §3.3 的 Memory 驗證決策。
 
 ---
 
@@ -120,7 +122,7 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 - **沒有 crate 依賴的習慣**：SQLite 是在 `room/db.rs` 手寫 FFI，沒有 `libc`、`rusqlite`。建置用 `cargo build --offline`，新增 crate 可能因離線快取沒有而失敗。新增依賴前要先問。
 - **暫存區是暫時的**：`/tmp/claude-1000/s/840109611743/scratchpad/` 下的 `base1/`（第 1 階段前的快照）、`stage1.patch`、`stage1-fixes.patch`、`probe/`、`review1/repro.py` 可能在重開機後消失，不要依賴。
 - **`sqlite3` 指令列工具沒裝**：要查本機資料庫用 `python3` 的 `sqlite3` 模組，以唯讀 URI 開啟（`file:...?mode=ro`）。
-- **桌面測試**：`tests/desktop_smoke.sh` 需要桌面 session，子代理不要跑。UI 改動目前都沒有在實際畫面上驗證過。
+- **桌面測試**：`tests/desktop_smoke.sh` 需要桌面 session，使用獨立測試資料。
 
 ---
 
@@ -168,6 +170,7 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 ```sh
 cargo test --offline --manifest-path src-tauri/Cargo.toml   # 不要加 --ignored
 npx tsc --noEmit
+node tests/workspace.mjs                                    # 狀態合併與 Diff 行號
 cargo build --offline --manifest-path src-tauri/Cargo.toml
 python3 tests/project_room_smoke.py                         # 需要上一步建好的 binary；用 mock CLI
 ```
@@ -180,7 +183,7 @@ python3 tests/project_room_smoke.py                         # 需要上一步建
 | 第 1 階段 commit 時（`1233b88`） | 61 通過、6 ignored | 通過 | 通過（主 session 重跑確認） |
 | 第 2 階段 commit 時（`5413e2b`） | 85 通過、6 ignored | 通過 | 通過（主 session 重跑確認） |
 
-`bash tests/desktop_smoke.sh` 需要桌面 session，整個計畫到目前為止都沒跑過。**每個階段 commit 前，建議請使用者在桌面上跑一次**，特別是第 3 階段（會改 UI 字串，而 `tests/desktop_smoke.js` 會比對 UI 文字）。
+`bash tests/desktop_smoke.sh` 需要桌面 session，3A、3B 已跑過。每個階段 commit 前建議重跑，特別是第 3 階段（會改 UI 字串，而 `tests/desktop_smoke.js` 會比對 UI 文字）。
 
 ---
 
@@ -373,6 +376,10 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 ---
 
 ### 5.3 第 3 階段：狀態偵測、通知、用語
+
+**實作進度（2026-12-31）**　以下保留最初規格。實作以 `desktop.rs` 的 `--session-hook <key>` 合併既有 Claude 設定，僅寫入事件、狀態、時間與工具名稱，不記錄提示內容。新鮮度為 30 秒，過期時回到原生狀態或畫面判讀。通知用 `notify-send` 與視窗提示，Inbox 顯示當前項目與最近完成的 Session，已讀標記保存在本機。以新 UI 用語為主，保留 CLI、MCP 與舊版本特有名稱。次要項目未展開。
+
+**檔案與審查**　`files.rs` 由 PTY 或 Mission 取得根目錄，檔案寫入前比對原文，以同目錄暫存檔更名。外部程式若恰好在最後檢查與更名之間寫入，仍有競爭風險。保留一般權限位元，不保證延伸屬性。預覽模組延遲載入。Diff 留言只建立草稿，送出由人操作。使用者已核准本輪專案內 npm 依賴，未增加 Rust 或系統套件。
 
 #### 5.3.1 以 hook 取代畫面比對（核心）
 
@@ -609,10 +616,10 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 | 項目 | 狀態 |
 | --- | --- |
 | 真實 provider 上的 mission 派工、review、resume、repair | 未驗證（只有 mock 與假 endpoint） |
-| 所有 UI 改動的實際畫面 | 未驗證（沒有啟動過 App） |
-| `tests/desktop_smoke.sh` | 整個計畫期間未跑 |
+| UI 實測 | 已跑桌面 smoke，未做全面視覺驗收 |
+| `tests/desktop_smoke.sh` | 已用 mock CLI 驗證 3A、3B |
 | Codex hook 的執行與信任持久性 | 未驗證（`docs/DEVELOPMENT.md` 原本就記載） |
-| Claude hook 事件名稱與 payload（第 3、5 階段依賴） | 未驗證，實作前查文件 |
+| Claude hook 事件名稱與 payload（第 3、5 階段依賴） | 已查官方文件並以 mock 驗證狀態事件，§5.5 的授權資料仍未驗證 |
 | `--tools` 與 MCP 工具、`--strict-mcp-config` 與 `--resume` 的互動 | 未驗證 |
 | `gio::Notification` 或 `notify-send` 在目標桌面的行為 | 未驗證 |
 | 系統 SQLite 是否編入 FTS5 | 未驗證 |

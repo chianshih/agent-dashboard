@@ -5,9 +5,23 @@ cd "$(dirname "$0")/.."
 npm run build >/dev/null
 root=$(mktemp -d)
 cleanup() {
-  if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; fi
+  if [[ -n ${app:-} ]]; then
+    kill "$app" 2>/dev/null || true
+    wait "$app" 2>/dev/null || true
+  fi
   TMUX_TMPDIR="$root" tmux -L claude-dashboard kill-server 2>/dev/null || true
-  python3 -c 'import shutil,sys;shutil.rmtree(sys.argv[1])' "$root"
+  # WebKit's storage process can flush the origin after the main process exits.
+  python3 - "$root" <<'PYTHON'
+import errno, shutil, sys, time
+for attempt in range(10):
+    time.sleep(.1)
+    try:
+        shutil.rmtree(sys.argv[1])
+        break
+    except OSError as e:
+        if attempt == 9 or e.errno not in (errno.ENOTEMPTY, errno.ENOENT):
+            raise
+PYTHON
 }
 trap cleanup EXIT
 mkdir "$root/src-tauri" "$root/test project" "$root/bin"
@@ -31,6 +45,26 @@ mkdir -p "$CLAUDE_CONFIG_DIR/projects/fixture" "$CLAUDE_CONFIG_DIR/sessions"
   git config user.name Test
   git config user.email test@example.invalid
   git config commit.gpgsign false
+  echo /previews/ >>.git/info/exclude
+  mkdir previews
+  cp "$root/src-tauri/icons/icon.png" previews/icon.png
+  printf '# Smoke report\n\n```mermaid\ngraph LR\nA-->B\n```\n' >previews/report.md
+  printf 'const n = 42;\n' >previews/sample.ts
+  python3 - <<'PYTHON'
+from pathlib import Path
+doc = b"%PDF-1.4\n"
+offsets = []
+for i, body in enumerate(["/Type /Catalog /Pages 2 0 R","/Type /Pages /Kids [3 0 R] /Count 1",
+                           "/Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 210 300]"],1):
+    offsets.append(len(doc))
+    doc += f"{i} 0 obj\n<< {body} >>\nendobj\n".encode()
+xref = len(doc)
+doc += b"xref\n0 4\n0000000000 65535 f \n"
+for off in offsets:
+    doc += f"{off:010d} 00000 n \n".encode()
+doc += f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+Path("previews/sample.pdf").write_bytes(doc)
+PYTHON
   echo original > "test file"
   touch z-codex z-claude
   git add .
@@ -100,6 +134,12 @@ assert {t["name"] for t in tools["tools"]} == {"memory_write","memory_query","pr
 assert "QA verified coding snapshot" in init["instructions"]
 assert any(m["author"]=="coding:claude" for m in json.loads(progress["content"][0]["text"])["memory"])
 PYMEMORY
+  python3 - "$@" <<'PYHOOK' || exit 25
+import json, shlex, subprocess, sys
+config = json.loads(sys.argv[sys.argv.index("--settings")+1])
+hook = config["hooks"]["PreToolUse"][-1]["hooks"][0]["command"]
+subprocess.run(shlex.split(hook),input=b'{"hook_event_name":"PreToolUse","tool_name":"Read"}',check=True)
+PYHOOK
   echo 'QA chat ready'
   read -r question
   echo "Reply to $question"
@@ -212,7 +252,7 @@ chmod +x "$root/bin/"*
 run_check(){
   src-tauri/target/debug/dashboard-smoke > "$root/log" 2>&1 &
   app=$!
-  for _ in {1..148}; do
+  for _ in {1..240}; do
     if [[ -e "$root/test project/$1" ]]; then
       test "$(tmux -L claude-dashboard list-sessions -F '#{session_attached}' |grep -c '^1$')" = 3
       return 0
@@ -236,6 +276,7 @@ PYTHON
   return 1
 }
 run_check smoke-ok
+grep -q "Smoke saved" "$root/test project/previews/report.md"
 if [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
   timeout 6 src-tauri/target/debug/dashboard-smoke
   sleep .5

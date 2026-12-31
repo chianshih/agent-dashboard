@@ -31,6 +31,7 @@ type Item = {
   state: string;
   go: () => void;
   stamp?: number;
+  keywords?: string;
 };
 const alerts = new Set([
   "Permission",
@@ -100,6 +101,7 @@ export function Desk({
     ...sessions.map((s) => ({
       id: "s" + s.key,
       title: s.name,
+      keywords: [s.codex?"Codex":"Claude",s.role,"Session"].join(" "),
       path: s.path,
       state: s.state,
       stamp: s.since,
@@ -108,6 +110,7 @@ export function Desk({
     ...workers.map((w) => ({
       id: "m" + w.id,
       title: w.role + " · " + w.task,
+      keywords: "Mission " + w.profile,
       path: w.path,
       state: w.state,
       stamp: w.updated * 1000,
@@ -217,7 +220,7 @@ export function Desk({
     };
   }, []);
   const matches = (inbox ? pending : items).filter((i) =>
-    [i.title, i.path, i.state, i.id]
+    [i.title, i.path, i.state, i.id, i.keywords]
       .join(" ")
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
@@ -251,6 +254,7 @@ export function Desk({
             select(0);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Enter" && matches[cursor]) jump(matches[cursor]);
             if (["ArrowDown", "ArrowUp"].includes(e.key)) {
               e.preventDefault();

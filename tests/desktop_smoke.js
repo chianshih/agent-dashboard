@@ -195,6 +195,34 @@ async function test() {
   q("article button").click();
   await until(() => q(".attention")?.textContent.includes("Approval"));
   await exerciseIme();
+  const files = '.fileDesk[open] ';
+  const file = name => q(files+'.fileListPane button[title="'+name+'"]');
+  const action = name => [...document.querySelectorAll(files+'button')].find(b=>b.textContent===name);
+  q('[title="Workspace files"]').click();
+  await until(()=>file("previews"));
+  file("previews").click();
+  await until(()=>file("sample.ts"));
+  file("sample.ts").click();
+  await until(()=>q(files+".codeViewer .hljs-number")?.textContent==="42");
+  file("icon.png").click();
+  await until(()=>q(files+"img")?.naturalWidth);
+  file("sample.pdf").click();
+  await until(()=>q(files+"canvas")?.width===420);
+  file("report.md").click();
+  await until(()=>q(files+".markdown h1")?.textContent==="Smoke report");
+  await until(()=>q(files+".markdown img")?.naturalWidth);
+  action("Live").click();
+  await until(()=>q(files+"textarea"));
+  setText(q(files+"textarea"),"# Smoke saved");
+  await until(()=>q(files+"h1")?.textContent==="Smoke saved");
+  action("Close").click();
+  await until(()=>action("Keep editing"));
+  action("Keep editing").click();
+  await wait(50);
+  action("Save").click();
+  await until(()=>action("Save").disabled&&!action("Reload").disabled);
+  action("Close").click();
+  await until(()=>!q(".fileDesk[open]"));
   window.dispatchEvent(new KeyboardEvent("keydown",{ctrlKey:true,shiftKey:true,code:"KeyP"}));
   await until(()=>q(".jumpBox[open] .jumpResults button"));
   q(".jumpBox").close();
@@ -226,6 +254,12 @@ async function test() {
   q(".fileName").click();
   await until(() => q(".patch pre")?.textContent.includes("+updated"));
   if (!q(".patch .added")?.dataset.new) throw Error("Missing line numbers");
+  q(".patch .fileBar button:nth-child(2)").click();
+  await until(()=>q(".patch .splitDiff .added"));
+  q(".patch .splitDiff .added").click();
+  await until(()=>q(".patch .reviewNote b")?.textContent.includes("test file · new 2"));
+  q(".reviewNote button:last-of-type").click();
+  q(".patch .fileBar button:first-child").click();
   if (!q(".commitDraft button").disabled) throw Error("Message generation enabled without staged files");
   for (const provider of ["codex", "claude"]) {
     const title = provider === "codex" ? "Add Codex fixture" : "Add Claude fixture";
@@ -542,15 +576,40 @@ async function test() {
   await until(() => q(".missionEditor[open] textarea")?.value.includes("Verify the room fixture"));
   q(".missionEditor button[type=button]").click();
   await until(() => !q(".missionEditor"));
-  q(".workerActions .primary").click();
+  q(".workerActions [title='Workspace files']").click();
+  await until(()=>file("isolated.txt"));
+  if(file("previews")) throw Error("Mission showed project root");
+  action("Close").click();
+  await wait(60);
+  q(".missionFile").click();
+  await until(()=>q(".missionFiles .added"));
+  q(".missionFiles .added").click();
+  await until(()=>q(".reviewNote textarea"));
+  setText(q(".reviewNote textarea"),"Check this line");
+  await until(()=>q(".reviewNote .primary")&&!q(".reviewNote .primary").disabled);
+  q(".reviewNote .primary").click();
+  await until(()=>q(".feedbackDraft textarea")?.value.includes("isolated.txt · new 1"));
+  q(".feedbackDraft button:last-child").click();
   const chatOutput = () => q(".claudePane:not([hidden]) .xterm-rows")?.innerText;
   await until(() => chatOutput()?.includes("QA chat ready"));
   const chat = JSON.parse(localStorage.getItem("workspace")).find(w => w.workerProject === 1);
   if (!chat || !q(".workerChat")) throw Error("Missing worker chat tab");
+  await until(()=>q(".workerChat .toolStep")?.textContent==="Read");
   const chatInput = q(".claudePane:not([hidden]) .xterm-helper-textarea");
   chatInput.dispatchEvent(new InputEvent("input", {data:"what passed", inputType:"insertText", bubbles:true}));
   chatInput.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", code:"Enter", keyCode:13, bubbles:true}));
   await until(() => chatOutput()?.includes("Reply to what passed"));
+  await detachFromMenu(q(".workerChat"));
+  q(".sidebar button.workspace").click();
+  const reconnect=()=>[...document.querySelectorAll("dialog[open] .sessionRow")].find(r=>r.textContent.includes(chat.session.slice(0,8)))?.querySelector("button");
+  await until(()=>reconnect()?.textContent==="Reattach");
+  reconnect().click();
+  await until(()=>chatOutput()?.includes("QA chat ready"));
+  q('[title="Workspace files"]').click();
+  await until(()=>file("isolated.txt"));
+  if(file("previews"))throw Error("Reattached chat escaped its worktree");
+  action("Close").click();
+  await wait(80);
   await invoke("end_session", {key: chat.session});
   await until(() => q(".workerChat .Ended"));
   q('nav .tab button[aria-pressed="true"]').closest(".tab").querySelector(".hideTab").click();
@@ -585,7 +644,7 @@ async function test() {
 // Report the failure to the test runner through a temporary shell.
 async function fail(e) {
   const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-  const alert = [q("dialog[open] [role=alert]"), q('nav .tab button[aria-pressed="true"]'),q(".claudePane:not([hidden]) footer"),q(".claudePane:not([hidden]) .xterm-rows")].map(el => el?.innerText?.trim()?.slice(0,120)).join(" ");
+  const alert = [q(".fileDesk[open] [role=alert]"),q("dialog[open] [role=alert]"), q('nav .tab button[aria-pressed="true"]'),q(".claudePane:not([hidden]) footer"),q(".claudePane:not([hidden]) .xterm-rows")].map(el => el?.innerText?.trim()?.slice(0,120)).join(" ");
   document.body.textContent = String(e);
   await invoke("start", {
     launch: { id: 9999, key: "", mode: "shell", path: "/", rows: 20, cols: 80 },

@@ -316,6 +316,8 @@ fn show(dir: &Path, hash: &str) -> Result<String, String> {
     }
     let mut cmd = command(&root(dir)?);
     cmd.args([
+        "-c",
+        "core.quotePath=false",
         "show",
         "--no-ext-diff",
         "--no-textconv",

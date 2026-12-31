@@ -54,3 +54,11 @@
 - 在終端按 **Ctrl+Shift+F** 搜尋捲動記錄，Enter 往後、Shift+Enter 往前、Esc 關閉。拖入檔案只貼上引號包住的路徑，請自行確認後送出。
 - 在 Session 上按右鍵可置頂、換色或開啟工作目錄。名稱從右側 Session name 修改。**VS Code** 需要 PATH 中有 `code`。
 - Claude 新啟動的對話使用狀態 hook。原有對話及 Codex 仍可用終端畫面判斷，可能誤判。Mission 的工具步驟顯示於左側。
+
+## 檔案與審查（新版原始碼）
+
+- 在 Session 工具列或 Mission 頁按 **Files**。上方顯示實際目錄。Folder 模式直接修改原檔，隔離任務則留在 worktree，仍須按 **Apply to project** 才會套回專案。
+- 在左側切換目錄或篩選檔名。**Preview** 可看程式碼行號、語法高亮與搜尋結果，**Edit** 修改原始碼，**Save** 或 **Ctrl+S** 儲存。若磁碟內容已變更，請先複製編輯內容，再按 **Reload** 確認捨棄舊稿。執行或審查中的 Mission 在此頁只能預覽。
+- Markdown 和 Mermaid 可用 **Live** 邊寫邊看。支援 Markdown 內的 mermaid 程式碼區塊、獨立 .mmd、.mermaid、PNG、JPEG、WebP、GIF、AVIF 和 PDF。Markdown 不執行 HTML、不載入外部圖片。限 UTF-8 文字 1 MiB、圖片與 PDF 16 MiB。超過 15 萬字元停用語法高亮，30 萬字元以上的 Markdown 顯示原文。資料夾上限一萬筆，不列出符號連結和 .git。
+- 在 **Git** 或 Mission 的 **Worktree changes** 選檔，按 **Side by side** 對照前後版本，或保留 **Unified**。點選程式碼行可留言。**Copy feedback** 複製內容，**Draft in session** 帶入檔名、行號與片段。Git 使用目前 Session，Mission 使用原生對話，無法恢復時只提供複製。
+- 草稿只留在視窗記憶體中。核對對話和提示文字後，按 **Paste without sending** 貼入終端，再自行送出。切換檔案前請先複製或轉出留言。

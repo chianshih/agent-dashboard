@@ -19,6 +19,7 @@ pub fn settings(key: &str, args: &mut Vec<String>) -> Result<(), String> {
         json!({"hooks":{}})
     };
     for event in [
+        "SessionStart",
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUse",
@@ -49,6 +50,7 @@ fn signal(input: &Value) -> Option<(&'static str, String)> {
             "idle_prompt" | "elicitation_dialog" => "waiting",
             _ => return None,
         },
+        "SessionStart" => "starting",
         "Stop" => "idle",
         "SessionEnd" => "ended",
         _ => return None,
@@ -167,6 +169,7 @@ mod tests {
         let config: Value = serde_json::from_str(&args[1]).unwrap();
         assert_eq!(config["hooks"]["Stop"].as_array().unwrap().len(), 2);
         for (event, kind, state) in [
+            ("SessionStart", "", "starting"),
             ("UserPromptSubmit", "", "working"),
             ("PreToolUse", "", "working"),
             ("PostToolUse", "", "working"),

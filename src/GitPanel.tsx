@@ -1,3 +1,4 @@
+import { Review } from "./Review";
 import { load, type Profile } from "./Agents";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
@@ -58,49 +59,12 @@ const labels: Record<string, string> = {
 const conflict = (index: string, work: string) =>
   index === "U" || work === "U" || ["AA", "DD"].includes(index + work);
 
-function Patch({ text }: { text: string }) {
-  let before = 0,
-    after = 0,
-    inside = false;
-  return (
-    <pre>
-      {text.split("\n").map((line, i) => {
-        let kind = "",
-          left = "",
-          right = "";
-        const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
-        if (hunk) {
-          before = Number(hunk[1]);
-          after = Number(hunk[2]);
-          inside = true;
-          kind = "hunk";
-        } else if (line.startsWith("diff --git ")) {
-          inside = false;
-          kind = "fileHead";
-        } else if (inside && line.startsWith("+")) {
-          kind = "added";
-          right = String(after++);
-        } else if (inside && line.startsWith("-")) {
-          kind = "removed";
-          left = String(before++);
-        } else if (inside && line.startsWith(" ")) {
-          left = String(before++);
-          right = String(after++);
-        } else kind = "meta";
-        return (
-          <span key={i} className={kind} data-old={left} data-new={right}>
-            {line + "\n"}
-          </span>
-        );
-      })}
-    </pre>
-  );
-}
-
 export function GitPanel({
   path,
   openProject,
+  reply,
 }: {
+  reply: (message:string)=>void;
   path: string;
   openProject: (folder: string) => void;
 }) {
@@ -545,7 +509,8 @@ export function GitPanel({
                           : selection.file +
                             (selection.staged ? " · Staged" : " · Not staged")}
                       </strong>
-                      <Patch text={diff} />
+                      <Review key={JSON.stringify(selection)} file={"file" in selection?selection.file:""} text={diff}
+                        reply={message=>{dialog.current?.close();reply(message)}}/>
                     </>
                   ) : (
                     <p>
