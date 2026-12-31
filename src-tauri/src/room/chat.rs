@@ -23,7 +23,7 @@ fn from_log(log: &str, provider: Provider) -> Option<String> {
 }
 
 impl Room {
-    fn chat_id(&self, id: &str, provider: Provider) -> Option<String> {
+    pub(super) fn chat_id(&self, id: &str, provider: Provider) -> Option<String> {
         if let Ok(saved) = fs::read_to_string(self.data.join(format!("{id}.session"))) {
             return uuid(&saved).ok().map(str::to_owned);
         }
@@ -37,17 +37,8 @@ impl Room {
         from_log(&String::from_utf8_lossy(&bytes), provider)
     }
 
-    pub(super) fn chat(&self, id: &str, job: &Value) -> Result<(PathBuf, Vec<String>)> {
-        uuid(id)?;
-        if job["role"] == "decision"
-            || field(job, "base").is_empty()
-            || matches!(
-                field(job, "state"),
-                "queued" | "running" | "reviewing" | "review_queued"
-            )
-        {
-            return Err("Wait for the worker and Main review to finish.".into());
-        }
+    // The directory a saved native session belongs to, if it is still usable.
+    pub(super) fn session_dir(&self, job: &Value) -> Result<PathBuf> {
         let direct = job["base"] == FOLDER;
         if direct && self.workspace()?["mode"] != FOLDER {
             return Err("Switch back to Folder mode to resume this mission.".into());
@@ -59,6 +50,21 @@ impl Room {
         {
             return Err("The worker worktree is unavailable.".into());
         }
+        Ok(cwd)
+    }
+
+    pub(super) fn chat(&self, id: &str, job: &Value) -> Result<(PathBuf, Vec<String>)> {
+        uuid(id)?;
+        if job["role"] == "decision"
+            || field(job, "base").is_empty()
+            || matches!(
+                field(job, "state"),
+                "queued" | "running" | "reviewing" | "review_queued"
+            )
+        {
+            return Err("Wait for the worker and Main review to finish.".into());
+        }
+        let cwd = self.session_dir(job)?;
         let profile: Profile = serde_json::from_str(field(job, "profile")).map_err(error)?;
         let thread = self
             .chat_id(id, profile.provider)

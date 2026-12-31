@@ -45,6 +45,15 @@ struct Room {
     path: PathBuf,
     worker_profile: Profile,
     db: Db,
+    // Lets tests point the runner at mock CLIs and short limits.
+    #[cfg(test)]
+    test_bin: Option<PathBuf>,
+    #[cfg(test)]
+    test_limits: Option<(std::time::Duration, std::time::Duration)>,
+    #[cfg(test)]
+    test_grace: Option<std::time::Duration>,
+    #[cfg(test)]
+    test_chats: Vec<String>,
 }
 
 fn value(v: &Value, key: &str, max: usize) -> Result<String> {
@@ -159,6 +168,16 @@ impl Room {
                 db.exec("PRAGMA user_version=3")
             })?;
         }
+        if db.one("PRAGMA user_version", &[])?["user_version"] == 3 {
+            db.transaction(|| {
+                db.exec(include_str!("schema.sql"))?;
+                // schema.sql already has the column when it created the table just now.
+                if db.query("SELECT 1 FROM pragma_table_info('work') WHERE name='resume'", &[])?.is_empty() {
+                    db.exec("ALTER TABLE work ADD COLUMN resume INTEGER NOT NULL DEFAULT 0")?;
+                }
+                db.exec("PRAGMA user_version=4")
+            })?;
+        }
         Ok(Self {
             id,
             root: root.into(),
@@ -166,6 +185,14 @@ impl Room {
             path,
             worker_profile: profile,
             db,
+            #[cfg(test)]
+            test_bin: None,
+            #[cfg(test)]
+            test_limits: None,
+            #[cfg(test)]
+            test_grace: None,
+            #[cfg(test)]
+            test_chats: Vec::new(),
         })
     }
 
@@ -380,22 +407,133 @@ impl Room {
     }
 
     fn approve(&self, id: &str) -> Result<Value> {
+        self.db.transaction(|| self.approve_work(id))
+    }
+
+    fn approve_work(&self, id: &str) -> Result<Value> {
+        let job = self.work(id)?;
+        if job["state"] != "approval" {
+            return Err("This handoff is no longer waiting for approval".into());
+        }
+        self.ready(id)?;
+        if let Some(auth) = self.work_authorization(id)? {
+            self.debit(&auth)?;
+        }
+        let (base, excludes_changes) = self.prepare_workspace(field(&job,"role"), field(&job,"source"))?;
+        self.db.change(
+            "UPDATE work SET base=?,excludes_changes=? WHERE id=?",
+            &[&base, excludes_changes, id],
+        )?;
+        self.transition(id, "approval", "queued")?;
+        self.work(id)
+    }
+
+    // A run that stopped before returning a result can continue its native session.
+    fn resumable(&self, job: &Value) -> Result<()> {
+        if !matches!(field(job, "state"), "failed" | "interrupted")
+            || job["role"] == "decision"
+            || !field(job, "outcome").is_empty()
+            || field(job, "base").is_empty()
+        {
+            return Err("Only a mission that stopped before returning a result can be resumed".into());
+        }
+        self.session_dir(job)?;
+        let profile: Profile = serde_json::from_str(field(job, "profile")).map_err(error)?;
+        let session = self
+            .chat_id(field(job, "id"), profile.provider)
+            .ok_or("No saved native worker session was found")?;
+        if profile.provider == crate::Provider::Claude && !self.has_transcript(&session) {
+            return Err("The Claude worker transcript is unavailable.".into());
+        }
+        Ok(())
+    }
+
+    fn has_transcript(&self, session: &str) -> bool {
+        #[cfg(test)]
+        if let Some(dir) = &self.test_bin {
+            return dir.join(format!("{session}.transcript")).is_file();
+        }
+        crate::history::has_transcript(session)
+    }
+
+    // Fails closed: an unreadable tmux server must not allow a second writer.
+    fn chat_open(&self, id: &str) -> Result<bool> {
+        #[cfg(test)]
+        let sessions = self.test_chats.clone();
+        #[cfg(not(test))]
+        let sessions = crate::running()?;
+        Ok(sessions.iter().any(|key| key == id))
+    }
+
+    // The CLI wrapper can outlive a killed runner until its kill-after grace ends.
+    fn shutting_down(&self, id: &str) -> Result<()> {
+        let pid = fs::read_to_string(self.data.join(format!("{id}.pid")))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        // The name check guards against a reused pid; a zombie has no command line.
+        let live = pid
+            .and_then(|pid| fs::read(format!("/proc/{pid}/cmdline")).ok())
+            .is_some_and(|line| line.split(|byte| *byte == 0).next() == Some(&b"timeout"[..]));
+        if live {
+            return Err("The previous run is still shutting down. Try again in a few seconds.".into());
+        }
+        Ok(())
+    }
+
+    fn resume(&self, id: &str) -> Result<()> {
         self.db.transaction(|| {
             let job = self.work(id)?;
-            if job["state"] != "approval" {
-                return Err("This handoff is no longer waiting for approval".into());
+            self.resumable(&job)?;
+            self.shutting_down(id)?;
+            if self.chat_open(id)? {
+                return Err("End this mission's chat session first. Hiding its tab keeps it running.".into());
             }
             self.ready(id)?;
-            if let Some(auth) = self.work_authorization(id)? {
-                self.debit(&auth)?;
+            if job["base"] == FOLDER {
+                self.one_folder_writer(field(&job, "role"))?;
             }
-            let (base, excludes_changes) = self.prepare_workspace(field(&job,"role"), field(&job,"source"))?;
-            self.db.change(
-                "UPDATE work SET base=?,excludes_changes=? WHERE id=?",
-                &[&base, excludes_changes, id],
-            )?;
-            self.transition(id, "approval", "queued")?;
-            self.work(id)
+            // An archived run would be invisible, and a decision from it would block the project.
+            self.db.change("UPDATE work SET resume=1,summary='',archived=0 WHERE id=?", &[id])?;
+            self.event(id, "resumed")?;
+            self.transition(id, field(&job, "state"), "queued")
+        })
+    }
+
+    // Returns the mission to start: the same one for a review, otherwise a fresh copy.
+    fn retry(&self, id: &str) -> Result<String> {
+        self.db.transaction(|| {
+            let job = self.work(id)?;
+            let state = field(&job, "state");
+            // A saved worker result only needs Main's review again.
+            if state == "review_failed" || (state == "interrupted" && !field(&job, "outcome").is_empty()) {
+                self.ready(id)?;
+                let mut summary = field(&job, "summary");
+                for note in [runner::REVIEW_ERROR, runner::RUNNER_STOPPED] {
+                    summary = summary.split(&format!("\n{note}")).next().unwrap_or_default();
+                }
+                self.db.change("UPDATE work SET summary=?,archived=0 WHERE id=?", &[summary, id])?;
+                self.event(id, "retried")?;
+                self.transition(id, state, "review_queued")?;
+                return Ok(id.into());
+            }
+            if !matches!(state, "failed" | "interrupted" | "blocked") || job["role"] == "decision" {
+                return Err("Only stopped missions can be retried".into());
+            }
+            // Folder copies write the same files an orphaned run may still be using.
+            if job["base"] == FOLDER {
+                self.shutting_down(id)?;
+            }
+            // Deliberately not linked to the chat authorization: this click authorizes the
+            // copy, (authorization, assignment) is unique and stays with the old job, so
+            // the copy's follow-ups wait for approval.
+            let draft = json!({"role":job["role"],"risk":job["risk"],"task":job["task"],
+                "acceptance":job["acceptance"],"source":job["source"]});
+            let copy = self.insert_work(&draft, "", 0, None)?;
+            let copy = field(&copy, "id");
+            self.event(copy, "created_in_dashboard")?;
+            self.approve_work(copy)?;
+            self.event(id, "retried")?;
+            Ok(copy.into())
         })
     }
 
@@ -569,6 +707,7 @@ impl Room {
                     "SELECT kind,created FROM events WHERE work=? ORDER BY id", &[&id],
                 )?);
                 job["native_model"] = json!(self.recorded_model(&id));
+                job["can_resume"] = json!(self.resumable(&job).is_ok());
                 if job["role"] != "decision" && !field(&job, "base").is_empty() {
                     job["worktree"] = json!(self.job_dir(&job));
                     if !matches!(field(&job,"state"), "queued" | "running" | "reviewing" | "review_queued") {
@@ -638,6 +777,16 @@ impl Room {
                 let id = value(input, "id", 36)?;
                 self.approve(&id)?;
                 self.wake(&id)?;
+            }
+            "resume" => {
+                let id = value(input, "id", 36)?;
+                self.resume(&id)?;
+                self.wake(&id)?;
+            }
+            "retry" => {
+                let id = value(input, "id", 36)?;
+                let next = self.retry(&id)?;
+                self.wake(&next)?;
             }
             "reject" => {
                 let id = value(input, "id", 36)?;

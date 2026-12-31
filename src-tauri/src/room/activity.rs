@@ -2,7 +2,7 @@ use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // Keep a small independent history even once the raw CLI log reaches its limit.
-#[derive(Default)]
+#[derive(Default, serde::Deserialize)]
 pub(super) struct Activity {
     count: u64,
     steps: Vec<Value>,

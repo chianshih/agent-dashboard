@@ -173,6 +173,7 @@ export function WorkerPane({ worker, chat, review }: {
   const [copying, setCopying] = useState(false);
   const [work, setWork] = useState<Handoff>();
   const [error, setError] = useState("");
+  const [starting, setStarting] = useState(false);
   useEffect(() => {
     let disposed = false;
     let timer = 0;
@@ -193,6 +194,21 @@ export function WorkerPane({ worker, chat, review }: {
     return () => { disposed = true; clearTimeout(timer); };
   }, [worker.id, worker.project, worker.state, revision]);
   const active = work && activeStates.has(work.state);
+  const stopped = work && ["failed", "interrupted", "review_failed", "blocked"].includes(work.state);
+  // A saved worker result only needs Main's review again.
+  const reviewOnly = work?.state === "review_failed" || (work?.state === "interrupted" && !!work.outcome);
+  async function restart(action: "resume" | "retry") {
+    setStarting(true);
+    setError("");
+    try {
+      await room(worker.project, action, { id: worker.id });
+      reload((n) => n + 1);
+      if (action === "retry" && !reviewOnly) review();
+    } catch (e) {
+      setError(String(e));
+    }
+    setStarting(false);
+  }
   const [result, ...reviews] = (work?.summary ?? "").trim().split("\nMain review: ");
   const verdict = reviews.join("\nMain review: ");
   return (
@@ -206,6 +222,11 @@ export function WorkerPane({ worker, chat, review }: {
             <div className="missionHeading"><h2>{worker.role === "qa" ? "QA" : worker.role}</h2><Status state={work.state}/></div>
           </div>
           <div className="workerActions">
+            {stopped && work.can_resume && <button disabled={starting} onClick={() => restart("resume")}
+              title="Continue the same session in the same workspace">Resume</button>}
+            {stopped && <button disabled={starting} onClick={() => restart("retry")}
+              title={reviewOnly ? "Run Main's review of the saved result again" : "Start a new run of the same assignment"}>
+              {reviewOnly ? "Retry review" : "Retry from scratch"}</button>}
             {active ? <small>Chat available after review</small> : work.chat_error ? (
               <small>{work.chat_error}</small>
             ) : work.worktree && (

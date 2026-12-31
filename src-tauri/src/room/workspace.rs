@@ -83,15 +83,20 @@ impl Room {
     ) -> Result<(String, &'static str)> {
         let base = self.approved_base(source)?;
         if base == FOLDER {
-            if !read_only(role) && self.db.one(
-                "SELECT count(*) AS n FROM work WHERE base='folder' AND state IN ('queued','running')
-                 AND role NOT IN ('research','review','simple')", &[])?["n"] != 0 {
-                return Err("A mission is already writing in this folder. Wait for it to finish".into());
-            }
+            self.one_folder_writer(role)?;
             return Ok((base, "0"));
         }
         let dirty = self.excluded_changes(source)?;
         Ok((base, dirty))
+    }
+
+    pub(super) fn one_folder_writer(&self, role: &str) -> Result<()> {
+        if !read_only(role) && self.db.one(
+            "SELECT count(*) AS n FROM work WHERE base='folder' AND state IN ('queued','running')
+             AND role NOT IN ('research','review','simple')", &[])?["n"] != 0 {
+            return Err("A mission is already writing in this folder. Wait for it to finish".into());
+        }
+        Ok(())
     }
 }
 

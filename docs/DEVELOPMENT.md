@@ -48,6 +48,10 @@ Manual checks
 
 ## Verification history
 
+### Dispatch reliability (2026-12-31)
+
+Schema-enforced output, the single repair call, the idle and total time limits, Resume and Retry were checked with Rust tests against mock CLI scripts and with the room smoke test. Live-provider resume and repair remain unverified, except that Claude Code 2.1.358 `--json-schema` returns `structured_output` in the stream-json result event (one haiku call, verified by the designer). Against a local fake model endpoint (no model calls), Claude Code 2.1.358 returned `structured_output` with `--tools ""`, in plan mode and after `--resume`, and Codex CLI 0.180.0 `codex exec --sandbox <mode> resume <id>` applied the sandbox and `--output-schema`. `codex exec resume` rejects `--no-subagents`; the thread kept the original choice.
+
 ### Project room verification (2026-12-24)
 
 On Ubuntu 24.04.5, Rust tests covered selective memory, fixed provenance, project scope, snapshot transfer, blocked outcomes and persistent automation state. The room smoke test uses two real stdio MCP servers and mocked native CLIs. It checks cross-project rejection, denial of calls without chat authorization, concurrent workers, result review, and task-limit persistence after reconnect. The desktop smoke passed with mock providers, checking default dispatch through coding and QA, result review, scheduled reports, Claude Main resume, IME input, and tmux reattachment on app restart. The real Claude CLI 2.1.358 was started only for the PTY banner and resize check. Live-provider room approval and delegation remain unverified.

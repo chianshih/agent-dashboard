@@ -21,6 +21,7 @@ export type WorkerTab = {
 };
 export type Handoff = WorkerTab & {
   chat_error?: string;
+  can_resume?: boolean;
   activity?: { count: number; steps: ToolStep[] };
   recovery?: {
     count: number;

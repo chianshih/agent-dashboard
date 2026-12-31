@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS work (
     summary TEXT NOT NULL DEFAULT '',
     answer TEXT NOT NULL DEFAULT '',
     archived INTEGER NOT NULL DEFAULT 0,
+    resume INTEGER NOT NULL DEFAULT 0,
     created INTEGER NOT NULL DEFAULT (unixepoch()),
     updated INTEGER NOT NULL DEFAULT (unixepoch())
 );

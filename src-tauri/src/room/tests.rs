@@ -728,3 +728,527 @@ fn manual_mission_edits_require_pending_approval_and_preserve_run_history() {
     assert_eq!(room.work(id).unwrap()["task"], "Updated task");
     assert_eq!(room.ui("create_mission", &draft).unwrap()["jobs"][0]["state"], "approval");
 }
+
+const THREAD: &str = "2a98d081-1234-41b9-8f54-3d5a85041042";
+
+// A mock `codex` or `claude`: `body` sees $prompt and $out, and every call's argv is logged.
+fn mock_cli(f: &Fixture, room: &mut Room, body: &str) -> PathBuf {
+    mock_named(f, room, "codex", body)
+}
+
+fn mock_named(f: &Fixture, room: &mut Room, name: &str, body: &str) -> PathBuf {
+    let dir = f.0.join(format!("mock-{}", Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+prompt=$(cat)
+echo "$*" | head -n 1 >> "$dir/calls"
+out=; prev=
+for a in "$@"; do [ "$prev" = --output-last-message ] && out=$a; prev=$a; done
+thread() {{ echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'; }}
+reply() {{ printf '%s' "$1" > "$out"; }}
+done_reply='{{"outcome":"completed","summary":"Mock done","evidence":"mock","question":""}}'
+close_reply='{{"action":"close","summary":"Mock reviewed","options":"","follow_up":null}}'
+{body}
+"#
+    );
+    fs::write(dir.join("source"), script).unwrap();
+    // Copied by a child process so this process never holds the script open for writing.
+    let installed = Command::new("install")
+        .args(["-m", "700"])
+        .args([dir.join("source"), dir.join(name)])
+        .status()
+        .unwrap();
+    assert!(installed.success());
+    room.test_bin = Some(dir.clone());
+    dir
+}
+
+fn calls(mock: &Path) -> Vec<String> {
+    let text = fs::read_to_string(mock.join("calls")).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+fn queued(room: &Room, role: &str) -> String {
+    let pending = room.insert(&args(role, "routine"), "", 0).unwrap();
+    let id = field(&pending, "id").to_owned();
+    room.approve(&id).unwrap();
+    id
+}
+
+#[test]
+fn resume_continues_the_saved_session_in_the_same_worktree() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let mock = mock_cli(
+        &f,
+        &mut room,
+        r#"case "$prompt" in
+*"handling one completed worker event"*) reply "$close_reply" ;;
+*"previous run was stopped"*) [ -f partial ] || exit 3; thread; reply "$done_reply" ;;
+*) thread; echo half > partial; exit 1 ;;
+esac"#,
+    );
+    let id = queued(&room, "coding");
+    assert!(room.resume(&id).is_err(), "queued");
+    room.execute(&id).unwrap();
+    let failed = room.work(&id).unwrap();
+    assert_eq!(failed["state"], "failed");
+    assert!(room.resumable(&failed).is_ok());
+
+    let session = room.data.join(format!("{id}.session"));
+    let log = room.data.join(format!("{id}.log"));
+    let saved_log = fs::read(&log).unwrap();
+    fs::remove_file(&session).unwrap();
+    fs::remove_file(&log).unwrap();
+    assert!(room.resume(&id).is_err(), "no native session");
+    fs::write(&session, THREAD).unwrap();
+    fs::write(&log, saved_log).unwrap();
+
+    room.resume(&id).unwrap();
+    let resumed = room.work(&id).unwrap();
+    assert_eq!(resumed["state"], "queued");
+    assert_eq!(resumed["resume"], 1);
+    assert_eq!(resumed["base"], failed["base"]);
+    assert_eq!(resumed["summary"], "");
+    room.execute(&id).unwrap();
+    let complete = room.work(&id).unwrap();
+    assert_eq!(complete["state"], "completed", "{complete}");
+    assert_eq!(complete["resume"], 0);
+    assert!(room.resume(&id).is_err(), "completed");
+    assert_eq!(
+        room.db
+            .query("SELECT id FROM events WHERE work=? AND kind='resumed'", &[&id])
+            .unwrap()
+            .len(),
+        1
+    );
+    let calls = calls(&mock);
+    assert!(calls[0].starts_with("exec --sandbox workspace-write --no-subagents "));
+    assert!(calls[1].starts_with(&format!("exec --sandbox workspace-write resume {THREAD} ")));
+    assert!(!calls[1].contains("--no-subagents"));
+    assert!(calls.iter().all(|line| line.contains("--output-schema")));
+}
+
+#[test]
+fn invalid_worker_reply_gets_one_repair_in_the_same_session() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let mock = mock_cli(
+        &f,
+        &mut room,
+        r#"case "$prompt" in
+*"handling one completed worker event"*)
+  if [ -f "$dir/reviewed" ]; then reply "$close_reply"; else touch "$dir/reviewed"; reply "not json"; fi ;;
+*"previous reply was not a valid result"*) thread; reply "$done_reply" ;;
+*) thread; reply "I finished everything." ;;
+esac"#,
+    );
+    let id = queued(&room, "research");
+    room.execute(&id).unwrap();
+    let complete = room.work(&id).unwrap();
+    assert_eq!(complete["state"], "completed", "{complete}");
+    // Worker, its repair, then a review and its single rerun.
+    assert_eq!(calls(&mock).len(), 4);
+    assert!(calls(&mock)[1].contains(&format!("resume {THREAD}")));
+    assert!(room.tail(&id).unwrap().contains("Invalid worker reply"));
+
+    // Without a session there is nothing to repair; a failed repair keeps the first reply.
+    for (body, expected) in [(r#"reply "prose only""#, 1), (r#"thread; reply "prose only""#, 2)] {
+        let mock = mock_cli(&f, &mut room, body);
+        let id = queued(&room, "research");
+        room.execute(&id).unwrap();
+        let failed = room.work(&id).unwrap();
+        assert_eq!(failed["state"], "failed");
+        assert!(field(&failed, "summary").contains("invalid structured output"));
+        assert_eq!(calls(&mock).len(), expected);
+        let kept = room.data.join(format!("{id}.invalid-response"));
+        assert_eq!(fs::read_to_string(kept).unwrap(), "prose only");
+    }
+}
+
+#[test]
+fn retry_copies_a_stopped_mission_and_queues_it() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    mock_cli(&f, &mut room, "exit 1");
+    let id = queued(&room, "coding");
+    assert!(room.retry(&id).is_err(), "queued");
+    room.execute(&id).unwrap();
+    assert!(room.resume(&id).is_err(), "no session was reported");
+    let copy = room.retry(&id).unwrap();
+    assert_ne!(copy, id);
+    let (old, new) = (room.work(&id).unwrap(), room.work(&copy).unwrap());
+    assert_eq!(old["state"], "failed");
+    assert_eq!(new["state"], "queued");
+    assert_eq!(new["parent"], "");
+    for key in ["role", "task", "acceptance", "source"] {
+        assert_eq!(new[key], old[key]);
+    }
+    assert!(room
+        .db
+        .one("SELECT id FROM events WHERE work=? AND kind='retried'", &[&id])
+        .is_ok());
+    // The usual capacity gate applies, and a refused retry leaves nothing behind.
+    queued(&room, "qa");
+    queued(&room, "review");
+    let total = room.db.one("SELECT count(*) AS n FROM work", &[]).unwrap();
+    assert!(room.retry(&id).is_err());
+    assert_eq!(room.db.one("SELECT count(*) AS n FROM work", &[]).unwrap(), total);
+}
+
+#[test]
+fn retry_review_reruns_only_the_review() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let mock = mock_cli(
+        &f,
+        &mut room,
+        r#"case "$prompt" in
+*"handling one completed worker event"*) reply "bad review" ;;
+*) reply "$done_reply" ;;
+esac"#,
+    );
+    let id = queued(&room, "research");
+    room.execute(&id).unwrap();
+    let failed = room.work(&id).unwrap();
+    assert_eq!(failed["state"], "review_failed");
+    assert!(room.resume(&id).is_err());
+    assert_eq!(calls(&mock).len(), 3);
+
+    let mock = mock_cli(
+        &f,
+        &mut room,
+        r#"case "$prompt" in
+*"Review error"*) exit 1 ;;
+*"handling one completed worker event"*) reply "$close_reply" ;;
+*) exit 1 ;;
+esac"#,
+    );
+    assert_eq!(room.retry(&id).unwrap(), id);
+    assert_eq!(room.work(&id).unwrap()["state"], "review_queued");
+    assert_eq!(room.work(&id).unwrap()["summary"], "Mock done");
+    room.execute(&id).unwrap();
+    assert_eq!(room.work(&id).unwrap()["state"], "completed");
+    assert_eq!(calls(&mock).len(), 1);
+}
+
+#[test]
+fn stalled_or_overlong_cli_is_stopped_with_its_children() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let secs = std::time::Duration::from_secs;
+    for (limits, body, expected) in [
+        ((secs(1), secs(30)), "sleep 30 & echo $! > \"$dir/pid\"; wait", "No CLI output"),
+        (
+            (secs(30), secs(1)),
+            "sleep 30 & echo $! > \"$dir/pid\"; while :; do thread; sleep 0.2; done",
+            "-minute limit",
+        ),
+        // A CLI that ignores SIGTERM is killed after the grace period.
+        ((secs(1), secs(30)), "trap '' TERM; sleep 30 & echo $! > \"$dir/pid\"; wait", "No CLI output"),
+        (
+            (secs(1), secs(30)),
+            "sleep 30 & echo $! > \"$dir/pid\"; while :; do echo '{\"type\":\"error\"}'; sleep 0.2; done",
+            "No CLI output",
+        ),
+    ] {
+        let mock = mock_cli(&f, &mut room, body);
+        room.test_limits = Some(limits);
+        room.test_grace = Some(secs(1));
+        let id = queued(&room, "research");
+        let started = std::time::Instant::now();
+        room.execute(&id).unwrap();
+        assert!(started.elapsed() < secs(9), "{:?}", started.elapsed());
+        let failed = room.work(&id).unwrap();
+        assert_eq!(failed["state"], "failed");
+        assert!(field(&failed, "summary").contains(expected), "{failed}");
+        assert!(field(&failed, "summary").contains("can be resumed"));
+        let pid = fs::read_to_string(mock.join("pid")).unwrap();
+        let status = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        assert!(status.map_or(true, |stat| stat.contains(") Z ")), "child still running");
+    }
+}
+
+#[test]
+fn version_3_rooms_gain_the_resume_column() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let job = room.insert(&args("qa", "routine"), "", 0).unwrap();
+    room.db
+        .exec("ALTER TABLE work DROP COLUMN resume; PRAGMA user_version=3")
+        .unwrap();
+    drop(room);
+    for _ in 0..2 {
+        let room = f.room(1);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 4);
+        assert_eq!(room.work(field(&job, "id")).unwrap()["resume"], 0);
+        // A half-applied upgrade, column present but still version 3, is harmless.
+        room.db.exec("PRAGMA user_version=3").unwrap();
+    }
+}
+
+// A live `timeout` process, standing in for the wrapper of a killed runner.
+fn orphan_wrapper() -> std::process::Child {
+    let orphan = Command::new("timeout").args(["30", "sleep", "30"]).spawn().unwrap();
+    // Wait for exec, so /proc shows the wrapper's own command line.
+    let cmdline = format!("/proc/{}/cmdline", orphan.id());
+    while !fs::read(&cmdline).unwrap().starts_with(b"timeout\0") {
+        std::thread::yield_now();
+    }
+    orphan
+}
+
+fn stop_wrapper(mut orphan: std::process::Child) {
+    assert!(Command::new("kill").arg(orphan.id().to_string()).status().unwrap().success());
+    orphan.wait().unwrap();
+}
+
+// A failed run that reported its session, ready to resume.
+fn failed_with_session(f: &Fixture, room: &mut Room, id: &str) {
+    mock_cli(f, room, "thread; exit 1");
+    room.execute(id).unwrap();
+    assert!(room.resumable(&room.work(id).unwrap()).is_ok());
+}
+
+#[test]
+fn resume_waits_for_the_previous_wrapper_and_an_open_chat() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let id = queued(&room, "coding");
+    let pid_file = room.data.join(format!("{id}.pid"));
+    failed_with_session(&f, &mut room, &id);
+    assert!(!pid_file.exists(), "removed after a run");
+
+    let orphan = orphan_wrapper();
+    fs::write(&pid_file, orphan.id().to_string()).unwrap();
+    let refused = room.resume(&id).unwrap_err();
+    assert!(refused.contains("still shutting down"), "{refused}");
+    stop_wrapper(orphan);
+
+    room.test_chats = vec![id.clone()];
+    assert!(room.resume(&id).unwrap_err().contains("End this mission's chat session first"));
+    room.test_chats.clear();
+    // A stale pid file, or a pid now used by another program, does not block.
+    assert!(pid_file.exists());
+    fs::write(&pid_file, std::process::id().to_string()).unwrap();
+    room.resume(&id).unwrap();
+}
+
+#[test]
+fn resume_obeys_capacity_and_keeps_read_only_roles_read_only() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let id = queued(&room, "research");
+    failed_with_session(&f, &mut room, &id);
+    let others: Vec<String> = ["qa", "review", "coding"].map(|role| queued(&room, role)).into();
+    assert!(room.resume(&id).unwrap_err().contains("three active"));
+    room.transition(&others[0], "queued", "rejected").unwrap();
+    let mock = mock_cli(
+        &f,
+        &mut room,
+        r#"case "$prompt" in *"handling one"*) reply "$close_reply" ;; *) thread; reply "$done_reply" ;; esac"#,
+    );
+    room.resume(&id).unwrap();
+    room.execute(&id).unwrap();
+    assert_eq!(room.work(&id).unwrap()["state"], "completed");
+    assert!(calls(&mock)[0].starts_with(&format!("exec --sandbox read-only resume {THREAD} ")));
+}
+
+#[test]
+fn folder_resume_keeps_a_single_writer() {
+    let f = Fixture::new();
+    fs::rename(f.0.join("alpha/.git"), f.0.join("unused-git")).unwrap();
+    let mut room = f.room(1);
+    let id = queued(&room, "coding");
+    failed_with_session(&f, &mut room, &id);
+    let writer = queued(&room, "report");
+    assert!(room.resume(&id).unwrap_err().contains("already writing"));
+    room.transition(&writer, "queued", "rejected").unwrap();
+    // A retried copy would write the same files as a wrapper that is still running.
+    let orphan = orphan_wrapper();
+    fs::write(room.data.join(format!("{id}.pid")), orphan.id().to_string()).unwrap();
+    assert!(room.retry(&id).unwrap_err().contains("still shutting down"));
+    stop_wrapper(orphan);
+    room.resume(&id).unwrap();
+}
+
+#[test]
+fn resume_and_retry_review_bring_archived_missions_back() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let stopped = queued(&room, "coding");
+    failed_with_session(&f, &mut room, &stopped);
+    let unreviewed = queued(&room, "research");
+    mock_cli(
+        &f,
+        &mut room,
+        r#"case "$prompt" in *"handling one"*) exit 1 ;; *) reply "$done_reply" ;; esac"#,
+    );
+    room.execute(&unreviewed).unwrap();
+    for id in [&stopped, &unreviewed] {
+        room.ui("archive", &json!({"id":id})).unwrap();
+        assert_eq!(room.work(id).unwrap()["archived"], 1);
+    }
+    room.resume(&stopped).unwrap();
+    room.retry(&unreviewed).unwrap();
+    for id in [&stopped, &unreviewed] {
+        assert_eq!(room.work(id).unwrap()["archived"], 0);
+    }
+}
+
+#[test]
+fn resume_starts_a_fresh_log_and_keeps_the_old_one() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let id = queued(&room, "research");
+    failed_with_session(&f, &mut room, &id);
+    let log = room.data.join(format!("{id}.log"));
+    let session = room.data.join(format!("{id}.session"));
+    // A full log, holding the only copy of the session ID.
+    let started = json!({"type":"thread.started","thread_id":THREAD});
+    fs::write(&log, format!("{started}\n{}", "x".repeat(96 * 1024))).unwrap();
+    fs::remove_file(&session).unwrap();
+    mock_cli(
+        &f,
+        &mut room,
+        r#"echo resumed-output; case "$prompt" in *"handling one"*) reply "$close_reply" ;; *) reply "$done_reply" ;; esac"#,
+    );
+    room.resume(&id).unwrap();
+    room.execute(&id).unwrap();
+    assert_eq!(room.work(&id).unwrap()["state"], "completed");
+    assert!(room.tail(&id).unwrap().contains("resumed-output"));
+    assert_eq!(fs::read_to_string(&session).unwrap(), THREAD);
+    let previous = fs::read_to_string(room.data.join(format!("{id}.log.prev"))).unwrap();
+    assert!(previous.starts_with(&started.to_string()));
+}
+
+#[test]
+fn leftover_background_processes_do_not_hold_the_run_open() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let mock = mock_cli(
+        &f,
+        &mut room,
+        r#"case "$prompt" in
+*"handling one"*) reply "$close_reply" ;;
+*) reply "$done_reply"; sleep 30 & echo $! > "$dir/pid" ;;
+esac"#,
+    );
+    let id = queued(&room, "research");
+    let started = std::time::Instant::now();
+    room.execute(&id).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(9));
+    assert_eq!(room.work(&id).unwrap()["state"], "completed");
+    let pid = fs::read_to_string(mock.join("pid")).unwrap();
+    let status = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+    assert!(status.map_or(true, |stat| stat.contains(") Z ")), "sleeper still running");
+}
+
+#[test]
+fn claude_arguments_for_fresh_resumed_and_repair_runs() {
+    let f = Fixture::new();
+    let claude = Profile { provider: Provider::Claude, model: String::new(), effort: String::new() };
+    authorization::set_worker_default(&f.0, &claude, false).unwrap();
+    let mut room = f.room(1);
+    room.db
+        .change("UPDATE room SET main_profile=?", &[&serde_json::to_string(&claude).unwrap()])
+        .unwrap();
+    let body = format!(
+        r#"init() {{ echo '{{"type":"system","subtype":"init","session_id":"{THREAD}"}}'; }}
+result() {{ printf '{{"type":"result","result":"%s","structured_output":%s}}\n' "$1" "$2"; }}
+case "$prompt" in
+*"handling one"*) result prose "$close_reply" ;;
+*"previous run was stopped"*) init; result "not the reply" null ;;
+*"previous reply was not a valid result"*) init; result prose "$done_reply" ;;
+*) init; exit 1 ;;
+esac"#
+    );
+    let mock = mock_named(&f, &mut room, "claude", &body);
+    let id = queued(&room, "research");
+    room.execute(&id).unwrap();
+    let failed = room.work(&id).unwrap();
+    assert_eq!(failed["state"], "failed");
+    // Without a transcript Claude cannot resume, so the reason is kept.
+    assert!(room.resume(&id).unwrap_err().contains("transcript"));
+    assert_eq!(room.work(&id).unwrap()["summary"], failed["summary"]);
+    fs::write(mock.join(format!("{THREAD}.transcript")), "").unwrap();
+    room.resume(&id).unwrap();
+    room.execute(&id).unwrap();
+    let complete = room.work(&id).unwrap();
+    assert_eq!(complete["state"], "completed", "{complete}");
+    assert!(field(&complete, "summary").starts_with("Mock done"));
+    assert!(field(&complete, "summary").contains("Mock reviewed"));
+
+    let calls = calls(&mock);
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls.iter().all(|line| line.contains("--json-schema {")));
+    let resume = format!("--resume {THREAD}");
+    assert!(!calls[0].contains("--resume"));
+    for line in &calls[1..3] {
+        assert!(line.contains(&resume), "{line}");
+    }
+    for line in &calls[..3] {
+        assert!(line.contains("--permission-mode plan"), "{line}");
+    }
+    assert!(!calls[3].contains("--resume"));
+}
+
+// Runs a mission in a second copy of this test binary, then kills that runner.
+#[test]
+fn the_cli_records_its_wrapper_and_dies_with_its_runner() {
+    const RUNNER: &str = "DASHBOARD_TEST_RUNNER";
+    if let Ok(spec) = std::env::var(RUNNER) {
+        let mut spec = spec.lines();
+        let mut room = Room::open(Path::new(spec.next().unwrap()), 1, None).unwrap();
+        let id = spec.next().unwrap();
+        room.test_bin = Some(spec.next().unwrap().into());
+        let secs = std::time::Duration::from_secs;
+        room.test_limits = Some((secs(20), secs(20)));
+        room.execute(id).unwrap();
+        return;
+    }
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let id = queued(&room, "research");
+    let pid_file = room.data.join(format!("{id}.pid"));
+    // While running, the CLI checks that the pid file names its parent wrapper.
+    let body = format!(
+        r#"trap 'echo > "$dir/stopped"; exit 0' TERM
+for i in $(seq 100); do [ -s '{pid}' ] && break; sleep 0.05; done
+[ "$(cat '{pid}')" = "$PPID" ] && [ "$(tr '\0' '\n' < /proc/$PPID/cmdline | head -n 1)" = timeout ] && echo > "$dir/recorded"
+echo $PPID > "$dir/ready.tmp"; mv "$dir/ready.tmp" "$dir/ready"
+sleep 30 & wait"#,
+        pid = pid_file.display()
+    );
+    let mock = mock_cli(&f, &mut room, &body);
+    let mut runner = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "room::tests::the_cli_records_its_wrapper_and_dies_with_its_runner"])
+        .env(RUNNER, format!("{}\n{id}\n{}", f.0.display(), mock.display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let appears = |name: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !mock.join(name).exists() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        mock.join(name).exists()
+    };
+    let ready = appears("ready");
+    runner.kill().unwrap();
+    runner.wait().unwrap();
+    let stopped = ready && appears("stopped");
+    // Clean up first, so a failure does not leave the CLI running.
+    if let Ok(wrapper) = fs::read_to_string(mock.join("ready")) {
+        if !stopped {
+            let group = format!("-{}", wrapper.trim());
+            let _ = Command::new("kill").args(["-TERM", "--", &group]).status();
+        }
+    }
+    assert!(ready, "the mock CLI never started");
+    assert!(mock.join("recorded").exists(), "no pid file naming the wrapper");
+    assert!(stopped, "the CLI outlived its runner");
+}

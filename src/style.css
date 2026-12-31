@@ -1395,7 +1395,8 @@ section.workerPane:not([hidden]) {
 .missionTitle small { overflow-wrap: anywhere; }
 .missionBanner h2 { flex: none; text-transform: capitalize; font-size: calc(21px * var(--ui)); }
 .missionBanner .missionStatus { margin: 0 0 0 5px; background: #292f39; padding: 4px 10px; }
-.workerActions { max-width: min(100%, 340px); }
+.workerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: min(100%, 420px); }
+.workerActions button:not(.primary) { border-color: var(--line); }
 .workerActions button.primary { background: #b6d8fa; color: #142232; padding: 10px 14px; border-radius: 8px; }
 .workerActions button.primary:hover { background: #d4e9ff; }
 .missionFacts {

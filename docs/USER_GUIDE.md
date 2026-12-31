@@ -42,5 +42,6 @@
 | 隱藏分頁 | 按 **−** 或 **×**，保留連線。點左側項目即可顯示。 |
 | 卸離 Agent 或任務 | 在分頁或左側項目按右鍵選 **Detach**。執行會繼續，可從 **Workspace → Reattach** 接回。 |
 | 任務失敗，想找回檔案 | Git worktree 模式先看 **Recovered files**。檔案尚未驗證，請檢查後再使用。 |
+| 任務失敗或逾時 | 在任務頁按 **Resume**，於原工作區接續同一段對話；沒有可接續的對話時，按 **Retry from scratch** 建立新任務並立即執行。只有 Main 審查失敗時，按 **Retry review**。 |
 
 [回報問題或建議](https://github.com/chianshih/agent-dashboard/issues/new/choose) · 公開貼文前請移除金鑰、私人路徑和對話內容。
