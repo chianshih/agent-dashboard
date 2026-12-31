@@ -29,7 +29,7 @@ function dates(period: Period) {
 }
 const money = (n: number) => {
   if (n > 0 && n < 0.000001) return "<$0.000001";
-  return "$" + n.toFixed(6).replace(/(\.\d{2}\d*?)0+$/, "$1");
+  return "$" + n.toFixed(2).replace(/(\.\d{2}\d*?)0+$/, "$1");
 };
 const day = (t: number) =>
   new Date(t * 1000).toLocaleDateString(undefined, {
