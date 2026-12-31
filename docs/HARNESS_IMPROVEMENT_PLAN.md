@@ -16,9 +16,9 @@
 | 2 | 成果可用：套用回專案、worktree 清理、派工前檢查 | **完成**，已 commit（`5413e2b`）。兩輪 Opus review 加一輪小修正；只用 mock CLI 與 scratch repo 驗證 |
 | 3A | P1 效率、狀態 hook、桌面通知、英文用語整理 | 已完成（`4b7477b`），驗證見 §0.1 |
 | 3B | P2 成果審查與檔案工作區 | 已完成，驗證見 §0.1 |
-| 4 | Memory 收斂成 SQLite 單一來源 | 已實作，驗證見 §0.3 |
-| 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 已實作，驗證見 §0.4 |
-| 6 | 工程面：CI、CLI 相容性檢查、成功率指標、價格表、AGENTS.md | 未開始 |
+| 4 | Memory 收斂成 SQLite 單一來源 | 已實作（`aab23ed`），驗證見 §0.3 |
+| 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 已實作（`dc8ce6f`），驗證見 §0.4 |
+| 6 | 工程面：CI、CLI 相容性檢查、成功率指標、價格表、AGENTS.md | 已實作，驗證見 §0.5 |
 
 ### 0.1 P1 與 P2 整合（2026-12-31）
 
@@ -57,9 +57,9 @@ P 編號代表使用者功能，Step 代表 Harness 工程階段。先完成 Ste
 
 **接手後的第一件事**（依序）：
 
-1. 用 `git log --oneline` 和 `git status` 確認目前在哪個階段。工作區裡未提交的 `cost`、`git/message`、`DailyCost`、`GitPanel`、`desktop_smoke`、`USER_GUIDE` 改動是使用者自己的，不要 commit（見 §2.2）。
+1. 用 `git log --oneline` 和 `git status` 核對分支與未提交修改。先前的費用變更已由使用者提交為 `2e14190`、`1fd2c93`。
 2. 重跑 §4 的驗證指令，確認基準線是綠的。
-3. 依 §0、§0.2 的進度繼續。Step 4、5 已實作，詳見 §0.3、§0.4。
+3. 依 §0、§0.2 的進度繼續。Step 4–6 見 §0.3–§0.5。下一個開發套餐是 P3 工作區，起點為 B07 分割與 B08 版面保存。
 
 ---
 
@@ -73,6 +73,14 @@ SQLite v6 支援未設定 Main 的專案、舊筆記備份與一次性匯入、�
 - SQLite v7 只保留一筆目前的 Main hook 提示，最長 1024 bytes。核對專案、session、turn，完整文字只忽略空白差異，避免截掉否定語句。既有派工授權紀錄仍隨任務保留。無法核對時一律等待 Dashboard 核准。舊版自行聲明的授權無法用來自動追加任務。Codex 保留 read-only sandbox 與既有 MCP 設定，派工走人工核准。
 - 核對文字無法判斷語意，也無法防止有權改寫本機資料庫的程式。使用不可信專案時請選 Require Dashboard review。已存在的 tmux 對話要結束並 Resume 才會載入新參數。
 - Rust 89 通過、6 略過，mock room、前端建置、桌面 smoke 通過。桌面測試涵蓋 Claude hook 指令、Codex 未核實派工及 QA 逐次人工核准、重啟。一次平行測試出現 orphan recovery 失敗，單執行緒及重跑平行測試均通過，尚未確認偶發原因。未做實際付費派工或外部模型審查。
+
+### 0.5 Step 6（2026-12-31）
+
+- 新增 Ubuntu 24.04 CI 工作流程。獨立匯出 Git index 後，在 Ubuntu 24.04.5、Node 20.20.2、Rust 1.100.1 完成離線 npm ci、前端建置、Node 測試、Rust 92 通過與 7 略過、離線建置及 mock room smoke。另通過桌面 smoke，涵蓋可靠度面板及重啟。GitHub Actions 設定 Node 22，尚未在遠端執行。
+- 啟動與 Agent settings 檢查 CLI，依版本快取說明頁檢查。隔離 HOME 核對 Claude Code 2.1.358 與 Codex 0.180.0 的必要選項。runner 獨立檢查 schema，mock 覆蓋有、無該選項的分支。
+- SQLite v8 記錄任務 CLI 耗時及已知費用。Automation 可看完成、阻擋、失敗、中斷、重試及原因。五項固定 mock 任務測試已通過，實際付費的 five_live_missions 預設略過。模擬測試只檢查流程及路由，不能推論模型成果品質。
+- 價格表沿用既有數字，支援本機覆寫。計算口徑與操作見 [使用手冊](USER_GUIDE.md)。本機 AGENTS.md 已改寫，維持未追蹤。未新增依賴、未推送或安裝系統套件。
+- 下方各階段的問題與原始設計保留作歷史背景。狀態、定案與驗證以 §0 和 §3 為準。
 
 ## 1. 背景與證據
 
@@ -145,7 +153,7 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 ### 2.4 環境陷阱
 
 - **GateGuard hook**（ECC plugin）：每個 session 第一次 Bash、每個檔案第一次 Edit/Write、以及含 `rm -rf` 等的指令都會被擋一次，要求「present facts」。照它列的項目用文字說明後重試同一個呼叫即可。子代理也會遇到，要在 brief 裡先講。
-- **`AGENTS.md` 過時**：它說這個 repo 只有研究文件、沒有原始碼。它被 `.git/info/exclude` 排除（只存在本機，不在 Git 裡），但會被載入成 agent 指示。brief 裡要叫子代理忽略它。第 6 階段會重寫。
+- 本機 `AGENTS.md` 已依 Step 6 更新，仍由 `.git/info/exclude` 排除。新環境請參考 §4。
 - **不要跑會計費的測試**：`cargo test -- --ignored` 會呼叫真實模型。子代理不得自行呼叫真實的 `claude` / `codex` 模型；`--help` 可以。需要實測 CLI 行為時，Sonnet 在第 1 階段用過「本機假 model endpoint ＋ 隔離的 HOME」的做法，沒有費用。
 - **沒有 crate 依賴的習慣**：SQLite 是在 `room/db.rs` 手寫 FFI，沒有 `libc`、`rusqlite`。建置用 `cargo build --offline`，新增 crate 可能因離線快取沒有而失敗。新增依賴前要先問。
 - **暫存區是暫時的**：`/tmp/claude-1000/s/840109611743/scratchpad/` 下的 `base1/`（第 1 階段前的快照）、`stage1.patch`、`stage1-fixes.patch`、`probe/`、`review1/repro.py` 可能在重開機後消失，不要依賴。
@@ -493,7 +501,7 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 
 **A. 移除 Markdown 筆記這條寫入路徑**
 
-要處理的使用點（都要查過再動）：
+原始使用點（實作結果見 §0.3）：
 
 - `notes.rs`：`arguments`（注入 hook）、`respond`、`hook`、`record`、`tail`、`status_time`；以及 `<storage>/turns/` 標記目錄。
 - `agents.rs`：`MEMORY` 常數（叫模型讀寫 md 檔的指示）、`prepare_memory`、`Agent.memory` 旗標、`Agent::arguments`。
@@ -521,7 +529,7 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 
 - 移除 `finish_worker` 裡的自動 INSERT。`project_progress` 的 `tasks` 已來自 `work` 表，足以呈現進度。
 - startup 快照的配額改成：verified 的 decision 優先，其次 finding、verification。
-- 既有的自動 progress 列保留不動，或標成 superseded，擇一並寫進遷移。
+- 既有自動 progress 列保留不動。
 
 **E. 取代與撤銷**
 
@@ -532,7 +540,7 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 **F. 驗證流程**
 
 - UI 批次 verify / reject；待驗證數量進 Needs attention（`room::inbox`）。
-- **待確認（§3.3 第 3 題）**：Main review 以 `close` 結案且 worker `outcome` 為 completed 時，自動把該 mission（`run` 等於 work id）寫的 memory 標成 verified，`verified_by` 記為 `main-review`，與 `human` 區分。UI 要能看出差別。
+- **已確認（§3.1）**：Main review 以 `close` 結案且 worker `outcome` 為 completed 時，自動把該 mission（`run` 等於 work id）寫的 memory 標成 verified，`verified_by` 記為 `main-review`，與 `human` 區分。UI 要能看出差別。
 
 **G. 搜尋**
 
@@ -572,8 +580,8 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 **設計（建議）**
 
 - Main session 注入 `UserPromptSubmit` hook（用 §5.3.1 的通用 hook 入口），把使用者實際輸入的文字（設上限）寫進 room 資料庫的新表，並由 hook 產生 turn ID，透過 hook 的 additional context 告知模型。
-- `delegate` 驗證：`turn` 必須是 hook 發出的 ID，且 `quote`（正規化後）是該筆使用者輸入的子字串。
-- hook 不可用時（例如 Codex 尚未信任 hook）：退回現行的自我聲稱，但把授權標成未驗證，並建議讓未驗證的授權一律進 `approval`（需 Dashboard 核准）。這個退路的嚴格程度是安全姿態，實作前跟使用者確認。
+- `delegate` 驗證：`turn` 必須是 hook 發出的 ID，且 `quote` 在整理空白後須與當輪完整文字一致。
+- hook 不可用時（例如 Codex 尚未信任 hook）：標成未驗證，一律進 `approval` 等 Dashboard 核准。
 - 使用者輸入只存在本機 room 資料庫（目錄權限 0700），保留最近若干筆即可。
 - 需要驗證 `UserPromptSubmit` 的 payload 欄位與 additional context 的行為（未驗證）。
 - 受影響的測試：`room::tests::mcp_scope_memory_and_handoffs`、`chat_chain_blocks_replay_but_accepts_a_fresh_go_ahead_after_completion` 等。
@@ -627,7 +635,7 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 
 - 問題（已驗證）：`cost.rs` 的 `estimate`（約 44 到 84 行）把價格寫死在程式裡，新模型會變成未計價（例如 `claude-fable-5-2` 不在表裡）；函式一開始就 `strip_prefix("claude-")`，所以 Codex 對話不計價（只有 commit message 草稿透過 `cost/drafts.rs` 計價）。
 - 建議：搬到附 `updated` 日期的 JSON 資料檔（仿 `mission_models.json`），未計價的項目在 UI 明確顯示，允許使用者在資料目錄放覆寫檔。不要填不確定的價格。
-- 注意 `cost.rs` 和 `cost/drafts.rs` 有使用者未提交的改動，動之前先看清楚。
+- 使用者的費用變更已提交。沿用原始費率與兩位小數顯示，沒有增加未核實的新模型費率。
 
 #### 5.6.5 重寫 AGENTS.md
 
@@ -647,10 +655,10 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 | --- | --- |
 | 真實 provider 上的 mission 派工、review、resume、repair | 未驗證（只有 mock 與假 endpoint） |
 | UI 實測 | 已跑桌面 smoke，未做全面視覺驗收 |
-| `tests/desktop_smoke.sh` | 已用 mock CLI 驗證 3A、3B |
+| `tests/desktop_smoke.sh` | 已用 mock CLI 驗證 3A、3B、4、5、6 |
 | Codex hook 的執行與信任持久性 | 未驗證（`docs/DEVELOPMENT.md` 原本就記載） |
-| Claude hook 事件名稱與 payload（第 3、5 階段依賴） | 已查官方文件並以 mock 驗證狀態事件，§5.5 的授權資料仍未驗證 |
-| `--tools` 與 MCP 工具、`--strict-mcp-config` 與 `--resume` 的互動 | 未驗證 |
+| Claude hook 事件名稱與 payload（第 3、5 階段依賴） | 2.1.358 已用本機假端點核對新對話及 Resume 的 session_id、prompt、hook_event_name 與 additionalContext |
+| `--tools` 與 MCP 工具、`--strict-mcp-config` 與 `--resume` 的互動 | 2.1.358 本機假端點可見 Dashboard MCP 工具，未實測外部供應商 |
 | `gio::Notification` 或 `notify-send` 在目標桌面的行為 | 未驗證 |
 | 系統 SQLite 是否編入 FTS5 | 未驗證 |
 | 第 1 階段的殘留風險 | 見 §5.1.5 |
@@ -668,7 +676,7 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 - `rooms/<project id>/<work id>.applied`：套用成果時記下的內容指紋。
 - `rooms/<project id>/<work id>.apply-backup/`：套用前的備份（`files/` 是原檔，`absent` 是原本不存在的路徑）。成功後刪除；**若殘留，代表某次套用沒有完成，裡面可能是使用者檔案的唯一副本，程式不會自動刪除**。
 - `worker-profile.json`：預設 worker 模型設定。
-- `turns/`：筆記 Stop hook 的標記（第 4 階段會移除）。
+- `pricing.json` 可覆寫內建模型費率。舊 `turns/` 標記不再使用。
 
 **執行檔的模式**（`main.rs` 的 `main`）
 
@@ -676,7 +684,8 @@ Opus 以實際破壞程式碼的方式檢查測試：移除還原、寫入後檢
 - `--dashboard-room-mcp <root> <project> <token>`：給 Main 的 MCP server（完整工具）。
 - `--project-memory <root> <project> <token>`：給互動分頁與 worker 的 MCP server（只有 memory 工具）。
 - `--room-run <root> <project> <work id>`：runner，執行一個 mission 及其 review。
-- `--notes-hook`：筆記 hook。
+- `--notes-hook` 為舊分頁保留空操作。
+- `--session-hook <key> [project]` 記錄狀態，Claude Main 的 UserPromptSubmit 另帶專案編號。
 - `--handoff`：舊式 relay。
 
 **主要模組**（`src-tauri/src/`）

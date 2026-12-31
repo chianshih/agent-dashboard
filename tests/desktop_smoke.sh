@@ -80,6 +80,10 @@ cat >"$CLAUDE_CONFIG_DIR/projects/fixture/$id.jsonl" <<DATA
 DATA
 cat > "$root/bin/claude" <<'MOCK'
 #!/bin/sh
+case "$*" in
+  --version) echo "fixture 1"; exit 0;;
+  *--help) echo "--json-schema --output-schema"; exit 0;;
+esac
 if [ "$1" = "-p" ]; then
   case "$*" in
     *--no-session-persistence*)
@@ -188,6 +192,10 @@ with open(os.path.join(os.environ["TMUX_TMPDIR"], "ime-input"), "ab", buffering=
 MOCK
 cat > "$root/bin/codex" <<'MOCK'
 #!/bin/sh
+case "$*" in
+  --version) echo "fixture 1"; exit 0;;
+  *--help) echo "--json-schema --output-schema"; exit 0;;
+esac
 if [ "$1" = "exec" ]; then
   prompt=$(cat)
   case "$prompt" in

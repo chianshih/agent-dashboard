@@ -19,6 +19,10 @@ GOAL = "Exercise the isolated project room"
 
 MOCK = """#!/usr/bin/env python3
 import json, os, pathlib, sys, time
+if "--help" in sys.argv:
+    print("--json --output-last-message")
+    sys.exit(0)
+assert "--output-schema" not in sys.argv
 assert sys.argv[1] == "exec", sys.argv
 assert all("notes-hook" not in arg for arg in sys.argv)
 prompt = sys.stdin.read()
@@ -81,6 +85,10 @@ print(json.dumps({"type": "item.completed", "item": {"role": "assistant", "text"
 
 CLAUDE_MOCK = """#!/usr/bin/env python3
 import json, sys
+if "--help" in sys.argv:
+    print("--json-schema")
+    sys.exit(0)
+assert "--json-schema" in sys.argv
 prompt = sys.stdin.read()
 model = sys.argv[sys.argv.index("--model") + 1]
 if "handling one completed worker event" in prompt:
@@ -90,7 +98,7 @@ else:
     assert model == "haiku"
     assert sys.argv[sys.argv.index("--permission-mode") + 1] == "plan"
     reply = {"outcome":"completed","summary":"Located baseline","evidence":"baseline.txt"}
-print(json.dumps({"type":"result","result":json.dumps(reply)}))
+print(json.dumps({"type":"result","result":json.dumps(reply),"total_cost_usd":0.001234}))
 """
 
 
@@ -325,6 +333,10 @@ def main():
             checked = wait_until(lambda: alpha.tool("handoff_get", {"id":lookup["id"]}),
                                  lambda row: row["state"] == "completed")
             assert "Opus reviewed" in checked["summary"]
+            with sqlite3.connect(alpha.db) as db:
+                assert db.execute("SELECT sum(micros) FROM mission_calls WHERE work=?", (lookup["id"],)).fetchone()[0] == 2468
+                assert db.execute("SELECT count(micros) FROM mission_calls WHERE provider='codex'").fetchone()[0] == 0
+                assert db.execute((ROOT / "src-tauri/src/room/reliability.sql").read_text()).fetchall()
             print("Claude lookup and Main review model selection passed.")
             print(f"Main startup guide {sizes[0][0]} bytes. MCP initialize JSON line {sizes[0][1]} bytes.")
             print("Cross-project MCP scope, concurrent isolated workers, automatic Main review and budget persistence passed.")

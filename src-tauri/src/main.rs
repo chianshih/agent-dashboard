@@ -1,4 +1,5 @@
 mod agents;
+mod compat;
 mod cost;
 mod desktop;
 mod files;
@@ -453,6 +454,7 @@ fn main() {
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main_window.set(main);
             }
+            std::thread::spawn(compat::all);
             management::start();
             room::recover();
             Ok(())
@@ -473,6 +475,7 @@ fn main() {
             room::room_worker_default,
             models::agent_models,
             cost::daily_cost,
+            compat::cli_checks,
             history::history,
             history::activity,
             git::git_status,

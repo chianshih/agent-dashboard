@@ -1,0 +1,23 @@
+{
+  "updated": "2026-12-31",
+  "models": {
+    "claude-opus-5-6": {"input": 4, "read": 0.2, "write": 5.0, "hour": 8, "output": 20},
+    "claude-opus-5-5": {"input": 4, "read": 0.2, "write": 5.0, "hour": 8, "output": 20},
+    "claude-opus-5": {"input": 5, "read": 0.5, "write": 6.25, "hour": 10, "output": 25},
+    "claude-opus-4-8": {"input": 5, "read": 0.5, "write": 6.25, "hour": 10, "output": 25},
+    "claude-opus-4-7": {"input": 5, "read": 0.5, "write": 6.25, "hour": 10, "output": 25},
+    "claude-opus-4-6": {"input": 5, "read": 0.5, "write": 6.25, "hour": 10, "output": 25},
+    "claude-opus-4-5": {"input": 5, "read": 0.5, "write": 6.25, "hour": 10, "output": 25},
+    "claude-opus-4-1": {"input": 15, "read": 1.5, "write": 18.75, "hour": 30, "output": 75},
+    "claude-opus-4": {"input": 15, "read": 1.5, "write": 18.75, "hour": 30, "output": 75},
+    "claude-sonnet-5-6": {"input": 2, "read": 0.1, "write": 2.5, "hour": 4, "output": 10},
+    "claude-sonnet-5-5": {"input": 2, "read": 0.1, "write": 2.5, "hour": 4, "output": 10},
+    "claude-sonnet-5": {"input": 2, "read": 0.2, "write": 2.5, "hour": 4, "output": 10},
+    "claude-sonnet-4-6": {"input": 3, "read": 0.3, "write": 3.75, "hour": 6, "output": 15},
+    "claude-sonnet-4-5": {"input": 3, "read": 0.3, "write": 3.75, "hour": 6, "output": 15},
+    "claude-sonnet-4": {"input": 3, "read": 0.3, "write": 3.75, "hour": 6, "output": 15},
+    "claude-haiku-4-5": {"input": 1, "read": 0.1, "write": 1.25, "hour": 2, "output": 5},
+    "claude-haiku-5-5": {"input": 0.1, "read": 0.01, "write": 0.125, "hour": 0.2, "output": 0.5, "max_input": 100000},
+    "gpt-6-luna": {"input": 0.1, "read": 0.01, "write": 0.125, "hour": 0.125, "output": 0.5}
+  }
+}

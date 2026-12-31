@@ -634,6 +634,10 @@ async function test() {
   q("[title='Projects and decisions']").click();
   await until(() => q(".management[open] .managed"));
   await projectPage("Automation");
+  const stats = [...document.querySelectorAll(".management summary")].find(s=>s.textContent==="Mission reliability");
+  stats.click();
+  await until(()=>stats.parentElement.textContent.includes("Completed 1 (100%)"));
+  stats.click();
   const editor = q(".management .managed .schedule");
   editor.querySelector("summary").click();
   const goal = editor.querySelector("textarea");

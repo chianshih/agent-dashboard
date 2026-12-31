@@ -73,3 +73,10 @@ Claude Main 只開放 Read、Grep、Glob 和 Dashboard MCP。更新後請結束�
 已登錄的專案可在 **Memory** 搜尋、篩選與批次核准或拒絕提案，尚未設定 Main 也能使用。已核准的記憶可以退役。Main 結案時，成功任務中明確提出的記憶會標示 `main-review`。請從來源任務核對證據。
 
 啟用 Memory 匯出後，Dashboard 會在專案的 `.agent-dashboard/` 備份原本的 MEMORY、DECISIONS、STATUS Markdown 為 `*.md.legacy`，一次匯入為待審核資料，並從 SQLite 產生唯讀 Markdown。匯出包含待審核內容。提交專案前請檢查這些檔案是否含有私密資料。若備份衝突或出現疑似密鑰，請先保存並檢查原檔，再從 Memory 重試。
+
+## CLI 相容性、可靠度與計價
+
+- **Agent settings → CLI compatibility** 會列出 Claude Code 和 Codex 版本、未測版本或說明中缺少的選項。檢查只讀取版本和說明，無法確認登入、模型額度或寫入權限。runner 若查不到 schema 選項，會靠提示要求 JSON，再驗證輸出。
+- **Projects & decisions → Automation → Mission reliability** 按角色、provider 和設定的模型分組。展開或按 **Refresh** 重新統計。分母是目前已完成、被阻擋、失敗或中斷的任務，包含封存項目。重試副本另計一筆，Resume 更新原任務。平均時間只計有記錄的 CLI 呼叫，包含主審查和修復，排隊時間不計。事件計數可重疊。
+- 任務頁的 **Recorded calls** 僅加總 Claude CLI 回報的金額，包含 worker 與 Main 審查。沒有金額的呼叫顯示 **Unpriced**。舊任務缺少的新欄位不回填。這是任務明細，請勿直接加到每日費用以免重複計算。
+- 每日費用使用專案內的 `src-tauri/src/cost/pricing.json`。可將相同格式的檔案放到 `$XDG_DATA_HOME/agent-dashboard/pricing.json`（預設 `~/.local/share/agent-dashboard/pricing.json`），只列要覆寫的完整模型項目，重啟後生效。保留 `updated` 日期，單位為每百萬 token 的美元。輸入、快取讀取、短期寫入、一小時寫入及輸出依序對應 `input`、`read`、`write`、`hour`、`output`。`max_input` 可限制適用範圍。未知 Claude 模型維持未計價，Codex 對話未納入每日估算。Git 草稿沿用既有的計價範圍。

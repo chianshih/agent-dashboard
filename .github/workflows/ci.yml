@@ -1,0 +1,24 @@
+name: Dashboard checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libsqlite3-dev libssl-dev libxdo-dev build-essential pkg-config tmux
+      - run: npm ci
+      - run: npm run build
+      - run: node tests/workspace.mjs
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1
+      - run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+      - run: python3 tests/project_room_smoke.py

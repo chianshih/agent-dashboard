@@ -605,6 +605,7 @@ impl Room {
         let response_path = self.data.join(format!("{id}-{stage}.response"));
         let _ = fs::remove_file(&response_path);
         let schema_path = self.data.join(format!("{id}-{stage}.schema.json"));
+        let structured = crate::compat::schema(profile.provider, resume.is_some());
         let schema = if planning { REVIEW_SCHEMA } else { WORKER_SCHEMA };
         let read_only = workspace::read_only(field(job, "role"));
         match profile.provider {
@@ -614,9 +615,8 @@ impl Room {
                     "--output-format",
                     "stream-json",
                     "--verbose",
-                    "--json-schema",
-                    schema,
                 ]);
+                if structured { command.args(["--json-schema",schema]); }
                 if let Some(session) = resume {
                     command.args(["--resume", session]);
                 }
@@ -650,8 +650,11 @@ impl Room {
                     Some(session) => command.args(["resume", session]),
                     None => command.arg("--no-subagents"),
                 };
-                fs::write(&schema_path, schema).map_err(error)?;
-                command.args(["--json", "--output-schema"]).arg(&schema_path);
+                command.arg("--json");
+                if structured {
+                    fs::write(&schema_path, schema).map_err(error)?;
+                    command.arg("--output-schema").arg(&schema_path);
+                }
                 command.arg("--output-last-message").arg(&response_path);
                 if planning {
                     command.args(["--skip-git-repo-check", "--ignore-user-config"]);
@@ -696,6 +699,7 @@ impl Room {
             .and_then(|saved| serde_json::from_value(saved).ok())
             .unwrap_or_else(activity::Activity::default);
         let session_path = self.data.join(format!("{id}.session"));
+        let charge = &AtomicU64::new(u64::MAX);
         let started = Instant::now();
         let last_line = &AtomicU64::new(0);
         let pid = child.id().to_string();
@@ -748,6 +752,9 @@ impl Room {
                             }
                         }
                         if profile.provider == Provider::Claude && event["type"] == "result" {
+                            if let Some(usd) = event["total_cost_usd"].as_f64().filter(|v| *v >= 0.0 && *v < 1e9) {
+                                charge.store((usd * 1e6).round() as u64, Ordering::Relaxed);
+                            }
                             if event["is_error"] == true {
                                 return Err("Claude reported an unsuccessful native run".into());
                             }
@@ -780,6 +787,12 @@ impl Room {
         });
         let _ = fs::remove_file(&schema_path);
         let _ = fs::remove_file(&pid_path);
+        let micros=charge.load(Ordering::Relaxed);
+        let provider=if profile.provider==Provider::Claude {"claude"} else {"codex"};
+        let price=if micros==u64::MAX {String::new()} else {micros.to_string()};
+        // Telemetry must never turn successful work into a retry.
+        let _ = self.db.change("INSERT INTO mission_calls(work,stage,provider,micros,elapsed_ms) VALUES(?,?,?,nullif(?,''),?)",
+            &[id,stage,provider,&price,&started.elapsed().as_millis().to_string()]);
         let status = status?;
         if !status.success() || idled {
             let _ = fs::remove_file(&response_path);
@@ -789,17 +802,20 @@ impl Room {
                 "The workspace was kept and the mission can be resumed."
             };
             if idled {
+                let _ = self.event(id,"cli_idle");
                 return Err(format!(
                     "No CLI output for {} minutes; stopped. {next}",
                     idle_limit.as_secs() / 60
                 ));
             }
             if status.code() == Some(124) || started.elapsed() >= cap {
+                let _ = self.event(id,"cli_timeout");
                 return Err(format!(
                     "Mission exceeded its {}-minute limit. {next}",
                     cap.as_secs() / 60
                 ));
             }
+            let _ = self.event(id,"cli_exit");
             return Err(format!(
                 "Native CLI exited with {status}. Inspect the worker log."
             ));
@@ -891,6 +907,7 @@ impl Room {
         };
         let mut retried = String::new();
         if let Some(saved) = session() {
+            let _ = self.event(id,"repair");
             self.log(id, &format!("\nInvalid worker reply; asking the same session once for valid JSON. {reason}\n"))?;
             let prompt = format!("Your previous reply was not a valid result. Do no further work and run no tools. Return only the JSON object for what you already did. {RESULT_RULES}");
             match self
@@ -901,6 +918,7 @@ impl Room {
                 Err(e) => retried = format!("\nRepair attempt failed: {e}"),
             }
         }
+        let _ = self.event(id,"invalid_output");
         // The bounded event log may already be full before the last reply.
         let file = self.data.join(format!("{id}.invalid-response"));
         Err(match fs::write(&file, &response) {
@@ -951,6 +969,7 @@ impl Room {
         // The review call is stateless, so an invalid reply is simply asked again once.
         let reply = self.cli(job, &main, &self.data, &prompt, true, None)?;
         Self::parse_review(&reply).or_else(|reason| {
+            let _ = self.event(id, "repair");
             self.log(id, &format!("\nInvalid Main review reply; running the review once more. {reason}\n"))?;
             Self::parse_review(&self.cli(job, &main, &self.data, &prompt, true, None)?)
         })
@@ -1170,7 +1189,10 @@ impl Room {
                 .transaction(|| self.transition(id, "review_queued", "reviewing"))?;
             match self.review(&job) {
                 Ok(result) => self.finish_review(&job, result)?,
-                Err(reason) => self.fail(id, "reviewing", &reason)?,
+                Err(reason) => {
+                    let _ = self.event(id,"review_error");
+                    self.fail(id, "reviewing", &reason)?;
+                }
             }
         }
         Ok(())

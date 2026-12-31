@@ -65,8 +65,10 @@ export function Agents({
   const profiles = useRef<HTMLFormElement>(null);
   const [settings, setSettings] = useState(load);
   const [catalog, setCatalog] = useState<Catalog>();
+  const [checks,setChecks] = useState<{name:string; version:string; tested:boolean; missing:string[]}[]>([]);
   const [custom, setCustom] = useState(false);
   useEffect(() => {
+    invoke<typeof checks>("cli_checks").then(setChecks).catch(()=>setChecks([{name:"CLI",version:"",tested:false,missing:[]}]));
     invoke<Catalog>("agent_models")
       .then(setCatalog)
       .catch(() => setCatalog({ codex: [], claude: [] }));
@@ -118,6 +120,11 @@ export function Agents({
         <h2>Agent settings</h2>
         <button onClick={close}>Close</button>
       </div>
+      <details>
+        <summary>CLI compatibility · {checks.length ? checks.some(c=>!c.tested||c.missing.length)?"Check setup":"Checked":"Checking…"}</summary>
+        {checks.map(c=><p key={c.name}>{c.name} · {c.version||"Unavailable or timed out"}{c.version&&!c.tested?" · Untested version":""}{!!c.missing.length&&" · Missing from help "+c.missing.join(", ")}</p>)}
+        <p>Claude workers use your CLI permissions. Writes and commands may be denied. Missing schema options use prompt-based JSON.</p>
+      </details>
       <div className="ranges" aria-label="Agent actions">
         <button aria-pressed={!manual} onClick={() => setManual(false)}>
           Defaults

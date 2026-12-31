@@ -194,6 +194,12 @@ impl Room {
                 db.exec("PRAGMA user_version=7")
             })?;
         }
+        if db.one("PRAGMA user_version",&[])?["user_version"]==7 {
+            db.transaction(|| {
+                db.exec(include_str!("schema.sql"))?;
+                db.exec("PRAGMA user_version=8")
+            })?;
+        }
         let room=Self {
             id,
             root: root.into(),
@@ -675,6 +681,7 @@ impl Room {
     fn ui(&self, action: &str, input: &Value) -> Result<Value> {
         match action {
             "view" => return self.refresh(),
+            "reliability" => return Ok(json!(self.db.query(include_str!("reliability.sql"), &[])?)),
             "workspace" => self.save_workspace(input)?,
             "progress" => return self.progress(),
             "history" => {
@@ -699,6 +706,7 @@ impl Room {
                 job["events"] = json!(self.db.query(
                     "SELECT kind,created FROM events WHERE work=? ORDER BY id", &[&id],
                 )?);
+                job["charges"] = self.db.one("SELECT sum(micros) micros, count(*)-count(micros) unpriced FROM mission_calls WHERE work=?", &[&id])?;
                 job["native_model"] = json!(self.recorded_model(&id));
                 job["can_resume"] = json!(self.resumable(&job).is_ok());
                 if job["role"] != "decision" && !field(&job, "base").is_empty() {

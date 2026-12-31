@@ -1,3 +1,4 @@
+import { Reliability } from "./Reliability";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ProjectPage } from "./Management";
@@ -42,6 +43,7 @@ export type Handoff = WorkerTab & {
   };
   recovery_error?: string;
   native_model?: string;
+  charges?: {micros: number|null; unpriced:number};
   events?: { kind: string; created: number }[];
   acceptance: string;
   risk: string;
@@ -497,6 +499,7 @@ export function ProjectRoom({
         {size && <p>Mission workspaces on disk: {size}</p>}
       </div>
       <div hidden={page !== "Automation"}>
+        <Reliability project={view.project} />
         <h3>Mission dispatch</h3>
         <form
           onSubmit={(e) => {

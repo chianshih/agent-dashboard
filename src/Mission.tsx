@@ -315,6 +315,7 @@ export function WorkerPane({ worker, chat, review }: {
           <div><small>Created</small><b title={new Date(work.created * 1000).toLocaleString()}>{clock(work.created)}</b></div>
           <div><small>Delegated by</small><b>{work.parent ? "Follow-up · " + work.parent.slice(0, 8) : work.events?.some(e => e.kind === "created_in_dashboard") ? "You" : "Main"}</b></div>
         </div>
+        {work.charges && <small>Recorded calls · {work.charges.micros == null ? "Unpriced" : "$"+(work.charges.micros/1e6).toFixed(6)}{work.charges.unpriced>0 && " · "+work.charges.unpriced+" unpriced"}</small>}
         <div className="missionColumns">
           <div>
             <div className="missionBox">

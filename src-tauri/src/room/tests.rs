@@ -986,7 +986,7 @@ fn version_3_rooms_gain_the_resume_column() {
     drop(room);
     for _ in 0..2 {
         let room = f.room(1);
-        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 7);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 8);
         assert_eq!(room.work(field(&job, "id")).unwrap()["resume"], 0);
         // A half-applied upgrade, column present but still version 3, is harmless.
         room.db.exec("PRAGMA user_version=3").unwrap();
@@ -1538,7 +1538,7 @@ fn version_4_rooms_gain_the_warnings_column() {
     drop(room);
     for _ in 0..2 {
         let room = f.room(1);
-        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 7);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 8);
         assert_eq!(room.work(field(&job, "id")).unwrap()["warnings"], json!([]));
         room.db.exec("PRAGMA user_version=4").unwrap();
     }
@@ -1978,4 +1978,56 @@ fn main_hook_binds_prompt_to_session_and_rejects_fragments() {
     assert!(f.room(2).record_prompt(session,&event).is_err());
     let flags=authorization::main_restrictions(Provider::Claude,true);
     assert_eq!(flags,["--tools","Read,Grep,Glob","--strict-mcp-config","--system-prompt-snapshot","off"]);
+}
+
+fn fixture_missions(live: bool) {
+    let f = Fixture::new();
+    let defaults = Profile { provider: Provider::Codex, model: String::new(), effort: String::new() };
+    let mut room = Room::open(&f.0, 1, Some(&defaults.clone().for_mission("main"))).unwrap();
+    authorization::set_worker_default(&f.0, &defaults, false).unwrap();
+    if !live {
+        mock_cli(&f, &mut room, r#"
+case "$prompt" in
+    *"handling one completed worker event"*) reply "$close_reply";;
+    *"Fixture check"*) reply '{"outcome":"completed","summary":"base","evidence":"tracked","question":""}';;
+    *) exit 3;;
+esac"#);
+    }
+    for (role, task) in [
+        ("simple", "Repeat the word base."),
+        ("research", "Identify the file containing base."),
+        ("review", "Review tracked for blank lines."),
+        ("qa", "Check that tracked has exactly one line."),
+        ("coding", "Create copy.txt containing the single line base."),
+    ] {
+        let mut draft = args(role, "routine");
+        draft["task"] = json!(format!("Fixture check. {task}"));
+        draft["acceptance"] = json!("Include the exact word base in the summary and name tracked as evidence.");
+        let item = room.insert(&draft, "", 0).unwrap();
+        let id = field(&item,"id");
+        room.approve(id).unwrap();
+        room.execute(id).unwrap();
+        let job = room.work(id).unwrap();
+        assert_eq!(job["state"], "completed", "{role}");
+        assert!(field(&job,"summary").contains("base"));
+        assert!(field(&job,"evidence").contains("tracked"));
+        assert_eq!(serde_json::from_str::<Value>(field(&job,"profile")).unwrap()["model"],defaults.clone().for_mission(role).model);
+        if live && role=="coding" {
+            assert_eq!(fs::read_to_string(room.worktree(id).join("copy.txt")).unwrap().trim(),"base");
+        }
+    }
+    let rows = room.ui("reliability",&json!({})).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(),5);
+    assert!(rows.as_array().unwrap().iter().all(|r| r["completed"]==1 && r["total"]==1 && r["avg_ms"].is_number()));
+}
+
+#[test]
+fn five_mock_missions() {
+    fixture_missions(false);
+}
+
+#[test]
+#[ignore = "Paid Codex workers and reviews. Run only with explicit authorization."]
+fn five_live_missions() {
+    fixture_missions(true);
 }

@@ -100,3 +100,13 @@ CREATE TABLE IF NOT EXISTS main_prompt (
 
 -- Pre-v7 chat grants were self-attested and cannot authorize new follow-ups.
 CREATE TABLE IF NOT EXISTS verified_grant (authorization TEXT PRIMARY KEY);
+
+CREATE INDEX IF NOT EXISTS events_work_kind ON events(work,kind);
+CREATE TABLE IF NOT EXISTS mission_calls (
+    work TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    micros INTEGER,
+    elapsed_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calls_work ON mission_calls(work);

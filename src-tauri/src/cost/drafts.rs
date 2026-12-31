@@ -22,8 +22,9 @@ fn luna(usage: &Value) -> Option<f64> {
     // Reasoning tokens are already included in output_tokens.
     let output = usage["output_tokens"].as_u64()?;
     let long = input > 272_000;
-    let inputs = regular as f64 * 0.10 + cached as f64 * 0.01 + written as f64 * 0.125;
-    let outputs = output as f64 * 0.50;
+    let rate = super::pricing::rate("gpt-6-luna")?;
+    let inputs = regular as f64 * rate.input + cached as f64 * rate.read + written as f64 * rate.write;
+    let outputs = output as f64 * rate.output;
     Some(
         if long {
             2. * inputs + 1.5 * outputs

@@ -1,3 +1,4 @@
+mod pricing;
 pub(crate) mod drafts;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -45,39 +46,25 @@ fn estimate(model: &str, t: &Tokens) -> Option<f64> {
     if t.speed.as_deref().is_some_and(|speed| speed != "standard") {
         return None;
     }
-    let model = model.strip_prefix("claude-")?;
+    model.strip_prefix("claude-")?;
     let model = match model.rsplit_once('-') {
         Some((name, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => name,
         _ => model,
     };
-    let (input, read) = match model {
-        "opus-5-6" | "opus-5-5" => (4., 0.2),
-        "opus-5" | "opus-4-8" | "opus-4-7" | "opus-4-6" | "opus-4-5" => (5., 0.5),
-        "opus-4-1" | "opus-4" => (15., 1.5),
-        "sonnet-5-6" | "sonnet-5-5" => (2., 0.1),
-        "sonnet-5" => (2., 0.2),
-        "sonnet-4-6" | "sonnet-4-5" | "sonnet-4" => (3., 0.3),
-        "haiku-4-5" => (1., 0.1),
-        "haiku-5-5"
-            if t.input_tokens + t.cache_creation_input_tokens + t.cache_read_input_tokens
-                <= 100000 =>
-        {
-            (0.1, 0.01)
-        }
-        _ => return None,
-    };
+    let rate = pricing::rate(model)?;
+    let size = t.input_tokens.checked_add(t.cache_creation_input_tokens)?.checked_add(t.cache_read_input_tokens)?;
+    if rate.max_input.is_some_and(|max| size > max) {return None;}
     let hour = t
         .cache_creation
         .as_ref()
         .map_or(0, |c| c.ephemeral_1h_input_tokens);
     let short = t.cache_creation_input_tokens.saturating_sub(hour);
     Some(
-        (input
-            * (t.input_tokens as f64
-                + 5. * t.output_tokens as f64
-                + 1.25 * short as f64
-                + 2. * hour as f64)
-            + read * t.cache_read_input_tokens as f64)
+        (rate.input * t.input_tokens as f64
+            + rate.output * t.output_tokens as f64
+            + rate.write * short as f64
+            + rate.hour * hour as f64
+            + rate.read * t.cache_read_input_tokens as f64)
             / 1_000_000.,
     )
 }
@@ -200,6 +187,7 @@ pub async fn daily_cost(boundaries: Vec<i64>) -> Result<Total, String> {
         return Err("Invalid reporting period".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        pricing::validate()?;
         let root = super::history::projects_root();
         let mut records = HashMap::new();
         if root.is_dir() {
