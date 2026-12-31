@@ -1,6 +1,6 @@
 # Agent Dashboard
 
-在 Ubuntu 桌面上管理 Claude Code 和 Codex。用 Main 討論需求，把開發、查資料、測試或報告交給 Mission Agent，再從同一個工作區查看進度和程式碼變更。
+在 Ubuntu 桌面上管理 Claude Code 和 Codex。用 Main 討論需求，把開發、查資料、測試或報告交給 Mission，再從同一個工作區查看進度和程式碼變更。
 
 **公開招募內測 · Ubuntu 24.04 LTS（x86-64）**
 

@@ -1,3 +1,4 @@
+import { FolderActions } from "./Desk";
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Profile } from "./Agents";
@@ -93,7 +94,7 @@ export function WorkerTree({ items, selected, select, chatTab, contextMenu }: {
   if (!items.length) return null;
   return <>
     <button className="missionFold" aria-expanded={!folded} onClick={() => setFolded(!folded)}>
-      <span>{folded ? "▸" : "▾"} Mission agents</span>
+      <span>{folded ? "▸" : "▾"} Missions</span>
       <small>{running ? running + " active" : items.length}</small>
     </button>
     {!folded && branch("")}
@@ -272,7 +273,7 @@ export function WorkerPane({ worker, chat, review }: {
         <div className="missionBanner" data-role={worker.role}>
           <div className="missionIcon"><Icon kind={worker.role} /></div>
           <div className="missionTitle">
-            <small>Mission agent · {worker.path.split("/").pop()} · {worker.id.slice(0, 8)}</small>
+            <small>Mission · {worker.path.split("/").pop()} · {worker.id.slice(0, 8)}</small>
             <div className="missionHeading"><h2>{worker.role === "qa" ? "QA" : worker.role}</h2><Status state={work.state}/></div>
           </div>
           <div className="workerActions">
@@ -281,6 +282,7 @@ export function WorkerPane({ worker, chat, review }: {
             {stopped && <button disabled={starting} onClick={() => restart("retry")}
               title={reviewOnly ? "Run Main's review of the saved result again" : "Start a new run of the same assignment"}>
               {reviewOnly ? "Retry review" : "Retry from scratch"}</button>}
+            {work.worktree && !work.discarded && <FolderActions path={work.worktree}/>}
             {active ? <small>Chat available after review</small> : work.chat_error ? (
               <small>{work.chat_error}</small>
             ) : work.worktree && (
@@ -366,7 +368,7 @@ export function WorkerPane({ worker, chat, review }: {
               {work.base === "folder" ? <small>Folder mode · direct edits</small> :
                 <><small>Base revision</small><code title={work.base}>{work.base.slice(0, 12)}</code></>}
               {work.discarded && <p>Workspace deleted.</p>}
-              {work.source && <><small>Source handoff</small><code>{work.source.slice(0, 8)}</code></>}
+              {work.source && <><small>Source mission</small><code>{work.source.slice(0, 8)}</code></>}
               {work.worktree && <><small>{work.base === "folder" ? "Project folder" : "Worktree"}</small><code>{work.worktree}</code></>}
               {!!work.excludes_changes && <p>Local changes were excluded at dispatch.</p>}
             </div>

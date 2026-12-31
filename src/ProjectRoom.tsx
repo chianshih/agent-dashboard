@@ -164,9 +164,9 @@ function SharedProgress({ project }: { project: number }) {
   }, [project]);
   return (
     <div className="sharedProgress">
-      <h3>Shared progress · Claude &amp; Codex</h3>
+      <h3>Memory activity · Claude &amp; Codex</h3>
       <small>
-        Available to Main, mission agents and project tabs through
+        Available to Main, missions and project sessions through
         project_progress. Proposed notes need verification.
       </small>
       {error ? (
@@ -441,7 +441,7 @@ export function ProjectRoom({
   }
 
   return (
-    <section className="projectRoom" aria-label="Project room">
+    <section className="projectRoom" aria-label="Project">
       {error && <p role="alert">{error}</p>}
       <div hidden={page !== "Workspace"} className="workspaceSettings">
         <label>
@@ -615,7 +615,7 @@ export function ProjectRoom({
           </button>
         </form>
         <p>
-          Limits and mission settings apply to new authorizations and handoffs.
+          Limits and mission settings apply to new authorizations and missions.
           Active work can finish while dispatch is off.
         </p>
       </div>
@@ -642,7 +642,7 @@ export function ProjectRoom({
           {view.settings.mode === "chat"
             ? "Main can start paid missions from chat. Missions created here always wait for approval."
             : view.settings.mode === "limited"
-              ? `${view.settings.allowance} handoffs left on the saved legacy grant.`
+              ? `${view.settings.allowance} missions left on the saved legacy grant.`
               : "Missions wait for approval before running."}
         </small>
         {draft && (
@@ -669,7 +669,7 @@ export function ProjectRoom({
             <WorkspaceWarnings list={job.warnings} />
             {job.source && (
               <p>
-                Source handoff <code>{job.source}</code>
+                Source mission <code>{job.source}</code>
               </p>
             )}
             <p>
@@ -711,7 +711,7 @@ export function ProjectRoom({
             {job.answer && <pre>{job.answer}</pre>}
             {job.source && (
               <p>
-                Source handoff <code>{job.source}</code>
+                Source mission <code>{job.source}</code>
               </p>
             )}
             <div className="row">
@@ -825,7 +825,7 @@ export function ProjectRoom({
                 );
             }}
           >
-            <summary>Archived handoffs · {view.archived}</summary>
+            <summary>Archived missions · {view.archived}</summary>
             {history.map((job) => (
               <div className="row roomItem" key={job.id}>
                 {job.role !== "decision" && (

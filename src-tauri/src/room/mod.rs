@@ -103,7 +103,7 @@ impl Room {
                 .create(&data)
                 .map_err(error)?;
         } else if !data.join("project.sqlite3").is_file() {
-            return Err("Project Main has not been set up".into());
+            return Err("Main has not been set up".into());
         }
         let db = Db::open(&data.join("project.sqlite3"))?;
         if let Some(main) = create {
@@ -258,7 +258,7 @@ impl Room {
             return Err("Resolve open project decisions first".into());
         }
         if self.count(ACTIVE)? >= MAX_ACTIVE {
-            return Err("Project has three active handoffs".into());
+            return Err("Project has three active missions".into());
         }
         Ok(())
     }
@@ -284,12 +284,12 @@ impl Room {
                 || direct != (src["base"] == FOLDER)
                 || !self.job_dir(&src).is_dir()
             {
-                return Err("Choose a completed coding handoff in this workspace".into());
+                return Err("Choose a completed coding mission in this workspace".into());
             }
             if !direct {
                 let common = |dir: &Path| crate::git::git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
                 if common(&self.git_base_dir()?)? != common(&self.worktree(source))? {
-                    return Err("The coding handoff belongs to another repository".into());
+                    return Err("The coding mission belongs to another repository".into());
                 }
             }
             return Ok(field(&src, "base").into());
@@ -354,7 +354,7 @@ impl Room {
         let source = optional(input, "source", 36)?;
         if !matches!(role.as_str(), "review" | "qa") && !source.is_empty() {
             return Err(
-                "Only review and QA can use a coding handoff as their source."
+                "Only review and QA can use a coding mission as their source."
                     .into(),
             );
         }
@@ -429,7 +429,7 @@ impl Room {
     fn approve_work(&self, id: &str, warnings: &str) -> Result<Value> {
         let job = self.work(id)?;
         if job["state"] != "approval" {
-            return Err("This handoff is no longer waiting for approval".into());
+            return Err("This mission is no longer waiting for approval".into());
         }
         self.ready(id)?;
         if let Some(auth) = self.work_authorization(id)? {
@@ -758,7 +758,7 @@ impl Room {
                 let count = input["count"]
                     .as_u64()
                     .filter(|n| *n <= 12)
-                    .ok_or("Choose 0–12 handoffs")?;
+                    .ok_or("Choose 0–12 missions")?;
                 let goal = if count == 0 {
                     String::new()
                 } else {
@@ -850,7 +850,7 @@ impl Room {
                 let id = value(input, "id", 36)?;
                 let flag = if action == "archive" { "1" } else { "0" };
                 if self.db.change(&format!("UPDATE work SET archived=? WHERE id=? AND state NOT IN {ACTIVE} AND state NOT IN {INBOX}"),&[flag,&id])? != 1 {
-                    return Err("Only finished handoffs can be archived".into());
+                    return Err("Only finished missions can be archived".into());
                 }
             }
             "verify" | "reject_memory" => {

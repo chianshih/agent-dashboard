@@ -277,7 +277,7 @@ struct LiveSession {
 }
 
 #[tauri::command]
-pub async fn activity() -> Result<HashMap<String, (String, u64)>, String> {
+pub async fn activity() -> Result<HashMap<String, (String, u64, String, bool)>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let root = config_root();
         pane_processes()
@@ -285,10 +285,18 @@ pub async fn activity() -> Result<HashMap<String, (String, u64)>, String> {
             .filter_map(|line| {
                 let (name, pid) = line.split_once(' ')?;
                 let key = name.strip_prefix("dashboard-")?;
+                if let Some(status) = crate::desktop::recent(key) {
+                    return Some((key.to_string(), (status.0, status.1, status.2, true)));
+                }
                 let info = live_info(&root, pid.parse().ok()?)?;
                 Some((
                     key.to_string(),
-                    (info.status?, info.status_updated_at.unwrap_or_default()),
+                    (
+                        info.status?,
+                        info.status_updated_at.unwrap_or_default(),
+                        String::new(),
+                        false,
+                    ),
                 ))
             })
             .collect()

@@ -1,4 +1,6 @@
-import { Management } from "./Management";
+import { Desk, FolderActions } from "./Desk";
+import { terminalTools } from "./terminalTools";
+import { Management, type Board } from "./Management";
 import { workerName, type WorkerTab } from "./ProjectRoom";
 import { WorkerPane, WorkerTree } from "./Mission";
 import { Agents, load, type AgentRun, type Profile } from "./Agents";
@@ -144,6 +146,7 @@ function Pane({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(node);
+    const disposeTools = terminalTools(node,term);
 
     // WebKit can report evolving preedit text as insertText. Let xterm's
     // composition handler send the final text and skip its competing input path.
@@ -286,7 +289,7 @@ function Pane({
       if (
         (e.ctrlKey && e.code === "Backquote") ||
         (e.altKey && /^[1-9]$/.test(e.key)) ||
-        (e.ctrlKey && e.shiftKey && ["KeyH", "KeyO", "KeyB"].includes(e.code))
+        (e.ctrlKey && e.shiftKey && ["KeyH", "KeyO", "KeyB", "KeyF", "KeyP"].includes(e.code))
       )
         return false;
       if (
@@ -333,6 +336,7 @@ function Pane({
       imeListeners.abort();
       resetComposition();
       terminal.current = null;
+      disposeTools();
       term.dispose();
       started.then(() => invoke("stop", { id })).catch(console.error);
     };
@@ -442,7 +446,11 @@ function App() {
     [provider],
   );
   const [tabs, setTabs] = useState<Tab[]>([]);
-  const visibleTabs = tabs.filter(t => !t.hidden);
+  const [board,setBoard] = useState<Board>();
+  const [styles,styleTab] = useState<Record<string,{pin?:boolean;color?:string}>>(()=>saved("tabStyles",{}));
+  useEffect(()=>localStorage.setItem("tabStyles",JSON.stringify(styles)),[styles]);
+  const pinnedFirst=(a:Tab,b:Tab)=>Number(!!styles[b.session]?.pin)-Number(!!styles[a.session]?.pin);
+  const visibleTabs = tabs.filter(t => !t.hidden).sort(pinnedFirst);
   const [detachedMissions, setDetachedMissions] = useState<string[]>(() => saved("detachedMissions", []));
   useEffect(() => {
     localStorage.setItem("detachedMissions", JSON.stringify(detachedMissions));
@@ -559,7 +567,7 @@ function App() {
   const [initialized, setInitialized] = useState(false);
   const known = initialized && !pollError;
   const detached = background.filter((w) => known && live.includes(w.session));
-  const [activity, setActivity] = useState<Record<string, [string, number]>>(
+  const [activity, setActivity] = useState<Record<string, [string, number, string, boolean]>>(
     {},
   );
   const [clock, tick] = useState(Date.now);
@@ -569,7 +577,7 @@ function App() {
     async function poll() {
       try {
         const result =
-          await invoke<Record<string, [string, number]>>("activity");
+          await invoke<Record<string, [string, number, string, boolean]>>("activity");
         if (!disposed) {
           setActivity(result);
           tick(Date.now());
@@ -603,14 +611,13 @@ function App() {
     if (!t && !live.includes(w.session)) continue;
     const raw = t ? screen[t.id] : undefined;
     const [signal, at] = activity[w.session] ?? ["", 0];
+    const fresh = activity[w.session]?.[3] && clock - at < 30000;
     const prev = previous.current.get(w.session);
     let state: Status = raw ?? "Starting";
     if (
       raw !== "Ended" &&
-      raw !== "Failed" &&
       raw !== "Error" &&
-      raw !== "Permission" &&
-      raw !== "Waiting"
+      (fresh || (raw !== "Failed" && raw !== "Permission" && raw !== "Waiting"))
     ) {
       if (["working", "running", "busy"].includes(signal)) state = "Working";
       if (["waiting", "waiting_for_input", "needs_input"].includes(signal))
@@ -622,6 +629,7 @@ function App() {
       )
         state = "Permission";
       if (["error", "failed"].includes(signal)) state = "Failed";
+      if (signal === "ended") state = "Ended";
       if (signal === "idle") state = "Idle";
       if (
         state === "Idle" &&
@@ -981,7 +989,7 @@ function App() {
     const menu = tabMenu.current!;
     setMenuTarget(item);
     menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 250)) + "px";
-    menu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - 155)) + "px";
+    menu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - 300)) + "px";
     menu.showModal();
   }
   function hideTab(tab: Tab) {
@@ -1088,16 +1096,17 @@ function App() {
     return n <= 9 ? <kbd>Alt {n}</kbd> : null;
   }
   function projectSessions(folder: string) {
-    const group = tabs.filter((t) => t.path === folder);
+    const group = tabs.filter((t) => t.path === folder).sort(pinnedFirst);
     const assigned = attachedMissions.filter((item) => item.path === folder);
     const sessionButton = (t: Tab) => (
-      <button className={t.workerProject ? "item workerChat" : "item"}
+      <button style={{borderLeft:styles[t.session]?.color && "3px solid "+styles[t.session].color}} className={t.workerProject ? "item workerChat" : "item"}
         onContextMenu={event => contextMenu(event, t)}
         title={label(t)} aria-pressed={!history && !worker && active === t.id}
         onClick={() => select(t)}>
         {badge(t)}
-        <span>{label(t)}{!titles[t.session] && !isManual(t) && t.name === basename(t.path) ? ` · ${t.id}` : ""}</span>
+        <span>{styles[t.session]?.pin && "◆ "}{label(t)}{!titles[t.session] && !isManual(t) && t.name === basename(t.path) ? ` · ${t.id}` : ""}</span>
         {shortcut(t)}
+        {activity[t.session]?.[2] && states[t.id]==="Working" && <small className="toolStep">{activity[t.session][2]}</small>}
       </button>
     );
     const tree = (
@@ -1121,7 +1130,7 @@ function App() {
         })}
         {!!assigned.length && !group.some((t) => t.roomProject) && (
           <>
-            <div className="workerGroup">Project Main</div>
+            <div className="workerGroup">Main</div>
             {tree}
           </>
         )}
@@ -1474,6 +1483,18 @@ function App() {
                 hideMission(menuTarget.id);
               }
             }}>Detach</button>
+          {"session" in menuTarget && <>
+            <button onClick={()=>{
+              styleTab({...styles,[menuTarget.session]:{...styles[menuTarget.session],pin:!styles[menuTarget.session]?.pin}});
+              tabMenu.current?.close();
+            }}>{styles[menuTarget.session]?.pin?"Unpin session":"Pin session"}</button>
+            <div className="swatches">{["","#ef967e","#f1c967","#78d2aa","#80bafa","#bb98f0"].map(color=>
+              <button key={color} title={color||"Clear color"} style={{background:color||"var(--line)"}} onClick={()=>{
+                styleTab({...styles,[menuTarget.session]:{...styles[menuTarget.session],color}});
+                tabMenu.current?.close();
+              }}>{color?"":"×"}</button>)}</div>
+            <FolderActions path={menuTarget.worktree??menuTarget.path}/>
+          </>}
           <small>{"session" in menuTarget ? "Reattach from Workspace." : "Work continues. Reattach from Workspace or Missions."}</small>
         </>}
       </dialog>
@@ -1645,7 +1666,11 @@ function App() {
               {attention.length ? attention.length + " new" : "⇧ Ctrl K"}
             </kbd>
           </button>
-          <Management
+          <Desk board={board} ready={initialized} folders={folders} workers={workers} sessions={summaries}
+            project={project=>requestReview({project})} mission={selectWorker}
+            session={key=>{const w=workspace.find(w=>w.session===key); if(w)open(w.path,key,w.name)}}
+            folder={dir=>open(dir)}/>
+          <Management onBoard={setBoard}
             request={reviewRequest}
             forgetMain={(project) => {
               const tab = tabs.find((t) => t.roomProject === project);
@@ -1900,7 +1925,7 @@ function App() {
             <nav aria-label="Open sessions">
               {visibleTabs.map((t) => (
                 <div
-                  className="tab" onContextMenu={event => contextMenu(event, t)}
+                  style={{borderTop:styles[t.session]?.color && "3px solid "+styles[t.session].color}} className="tab" onContextMenu={event => contextMenu(event, t)}
                   key={t.id}
                   {...drag("tab", String(t.id), (from) => {
                     const source = tabs.find((x) => x.id === Number(from));
@@ -1913,7 +1938,7 @@ function App() {
                     onClick={() => select(t)}
                   >
                     <span>
-                      {label(t)}
+                      {styles[t.session]?.pin && "◆ "}{label(t)}
                       {!titles[t.session] &&
                       !isManual(t) &&
                       t.name === basename(t.path)
@@ -1955,7 +1980,7 @@ function App() {
                   </button>
                   <button className="hideTab hideMission" onClick={() => hideMission(item.id)}
                     aria-label={"Hide mission tab " + workerName(item)}
-                    title="Hide tab · reopen from Mission agents">×</button>
+                    title="Hide tab · reopen from Missions">×</button>
                 </div>
               ))}
             </nav>
@@ -2120,7 +2145,7 @@ function App() {
                 <strong>{basename(current.path)}</strong>
                 <p>{current.path}</p>
                 {current.worktree && <><h3>Mission workspace</h3><p>{current.worktree}</p></>}
-                <h3>Tab name</h3>
+                <h3>Session name</h3>
                 <input
                   aria-label="Session name"
                   title="Type to override the tab title. Clear to restore it."
@@ -2145,7 +2170,7 @@ function App() {
                 />
                 <p>
                   {current.provider === "codex"
-                    ? "Local Codex tab name"
+                    ? "Local Codex session name"
                     : isManual(current)
                       ? "Clear to use Claude’s title."
                       : "Following Claude’s title"}

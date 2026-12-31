@@ -14,10 +14,27 @@
 | --- | --- | --- |
 | 1 | 派工迴圈可靠度：結構化輸出、容錯解析、timeout、Resume / Retry | **完成**，已 commit（`1233b88`）。兩輪 Opus review 通過；只用 mock CLI 驗證 |
 | 2 | 成果可用：套用回專案、worktree 清理、派工前檢查 | **完成**，已 commit（`5413e2b`）。兩輪 Opus review 加一輪小修正；只用 mock CLI 與 scratch repo 驗證 |
-| 3 | 狀態偵測改用 hook、桌面通知、英文用語統一 | **下一個要做**。使用者在 2026-12-31 要求第 2 階段完成後先暫停，等使用者說繼續再開始 |
+| 3 | 狀態偵測改用 hook、桌面通知、英文用語統一 | 3A（P1）已實作，驗證見 §0.1 |
+| 3B | P2 成果審查與檔案工作區 | 接續 3A |
 | 4 | Memory 收斂成 SQLite 單一來源 | 未開始 |
 | 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 未開始；有一題待使用者決定 |
 | 6 | 工程面：CI、CLI 相容性檢查、成功率指標、價格表、AGENTS.md | 未開始 |
+
+### 0.1 P1 與 P2 整合（2026-12-31）
+
+以 Step 2 的 Apply、Resume、主專案與隔離工作區邊界為基礎。本輪止於 3B，不提前改 Memory、授權或排程。舊暫停點已由 P1 + P2 指示解除。Codex 環境無 Sonnet / Opus 分工，另記實際驗證。
+
+| 階段 | 選項 | 驗收 |
+| --- | --- | --- |
+| 3A | A01、A03、A04，§5.3 | Claude hook 與畫面退路、即時摘要、通知去重及跳轉，可停用桌面提示 |
+| 3A | A02、A05、A07 | 搜尋專案、Session、Mission，開啟對應目錄，保留命名及置頂配色 |
+| 3A | A08、B11 | 路徑拖入正確的終端，不自動送出，搜尋終端捲動記錄 |
+| 3B | B01–B04 | 在專案或 Mission 目錄瀏覽、預覽、編輯，避免覆寫外部修改。驗證 Markdown、圖片、PDF、Mermaid |
+| 3B | B05、B06 | 左右對照與行號留言，明確選擇原對話，保留使用者送出前確認 |
+
+基準線為 40e5cd7 加使用者未提交修改，Rust 85 通過、6 略過、tsc 與 mock room smoke 通過。
+
+3A 驗證（2026-12-31）：工作區 86 通過、6 略過，獨立 index 84 通過、6 略過，tsc、mock room 與桌面 smoke 通過。桌面測試新增搜尋、Inbox、置頂與配色檢查。未實測實際通知中心點擊、實體拖放、VS Code 啟動或真實 provider。Hook 事件依據 [Claude Code 文件](https://code.claude.com/docs/en/hooks)，以 Dashboard key 綁定，包含原生 ID 不同的 Mission 對話。Codex 維持畫面退路。§5.3.4 仍待定。
 
 **接手後的第一件事**（依序）：
 
@@ -140,7 +157,7 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 - zh-TW 介面或 i18n 機制（使用者選擇只統一英文用語）。
 - 跨專案或使用者層級的 memory。
 - 把手寫 SQLite FFI 換成 `rusqlite`。
-- command palette。
+- 任意命令執行面板。P1 已核准搜尋與跳轉。
 
 ---
 

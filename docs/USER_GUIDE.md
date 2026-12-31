@@ -13,7 +13,7 @@
 1. **Agents → Defaults**　選擇帳號可用的模型，按 **Save defaults**。
 2. **Projects & decisions → Add project**　選擇可信任的工作目錄。Prototype 2 需要有初始提交的 Git 專案。
 3. **Open Main**　告訴 Main 你要的成果，例如「幫我整理這週的 Git 提交，寫成一份 Markdown 週報。」
-4. **Mission agents**　在左側點選任務，查看進度、產出的檔案和審查結果。
+4. **Missions**　在左側點選任務，查看進度、產出的檔案和審查結果。
 
 派工可能產生模型費用。想逐次確認，可在 **Automation → Dispatch** 選擇 **Require Dashboard review**。
 
@@ -35,7 +35,7 @@
 | 我想要… | 怎麼做 |
 | --- | --- |
 | 只討論，先不派工 | 告訴 Main「先討論，不要派工」。 |
-| 查看 Claude 和 Codex 的共享進度 | 開啟 **Memory → Shared progress**。 |
+| 查看 Claude 和 Codex 的共享進度 | 開啟 **Memory → Memory activity**。 |
 | 追問執行任務的 Agent | 審查結束後，若對話仍可恢復，按 **Chat in terminal**。 |
 | 自己建立任務 | **Missions → New mission** 填寫指令與驗收條件。儲存後按 **Approve & run** 才會執行。 |
 | 修改任務 | 待核准時按 **Edit**。已開始的任務用 **Edit a copy** 建立新任務。 |
@@ -47,3 +47,10 @@
 | 清掉任務的工作區 | 任務頁按 **Delete workspace**，或封存時勾選一併刪除。未套用的修改會消失。移除專案也會刪除其任務工作區。 |
 
 [回報問題或建議](https://github.com/chianshih/agent-dashboard/issues/new/choose) · 公開貼文前請移除金鑰、私人路徑和對話內容。
+
+## 快速切換與通知（新版原始碼）
+
+- **Ctrl+Shift+P** 搜尋專案、Session、Mission，方向鍵選擇，Enter 開啟。**Inbox** 集中顯示待處理和已完成項目，可標成已讀或關閉桌面提示。視窗在背景時使用 Ubuntu 的 `notify-send`，通知的開啟動作由桌面環境支援。
+- 在終端按 **Ctrl+Shift+F** 搜尋捲動記錄，Enter 往後、Shift+Enter 往前、Esc 關閉。拖入檔案只貼上引號包住的路徑，請自行確認後送出。
+- 在 Session 上按右鍵可置頂、換色或開啟工作目錄。名稱從右側 Session name 修改。**VS Code** 需要 PATH 中有 `code`。
+- Claude 新啟動的對話使用狀態 hook。原有對話及 Codex 仍可用終端畫面判斷，可能誤判。Mission 的工具步驟顯示於左側。

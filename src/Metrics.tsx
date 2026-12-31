@@ -74,7 +74,7 @@ export function Metrics({
         <dd>
           {line
             ? line.context + "%" + (line.size ? " of " + line.size : "")
-            : "—"}
+            : usage ? count(usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens) + " tokens" : "—"}
         </dd>
       </dl>
       {line && (

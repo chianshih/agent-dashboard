@@ -1,4 +1,5 @@
 mod agents;
+mod desktop;
 mod cost;
 mod git;
 mod history;
@@ -195,7 +196,10 @@ fn start(
                 .map(|a| a.arguments(provider, &path))
                 .transpose()?;
             if let Some(project) = worker_project {
-                let (directory, cli) = room::chat::launch(project, &path, &key)?;
+                let (directory, mut cli) = room::chat::launch(project, &path, &key)?;
+                if cli.first().is_some_and(|name| name == "claude") {
+                    desktop::settings(&key, &mut cli)?;
+                }
                 cwd = directory;
                 cmd.args(cli);
             } else if let Some(a) = agent.filter(|a| a.relay) {
@@ -222,6 +226,7 @@ fn start(
                     (Provider::Codex, "resume") => cmd.args(["codex", "resume"]),
                     _ => return Err("Unknown launch mode".into()),
                 }
+                let mut hooks = Vec::new();
                 if let Some(project) = room_project {
                     cmd.args(room::main_arguments(
                         project,
@@ -233,9 +238,13 @@ fn start(
                 } else {
                     cmd.args(room::progress::tab_arguments(&path, provider)?);
                     if let Some(root) = management::notes_root(&path, memory)? {
-                        cmd.args(notes::arguments(provider, &root)?);
+                        hooks = notes::arguments(provider, &root)?;
                     }
                 }
+                if provider == Provider::Claude {
+                    desktop::settings(&key, &mut hooks)?;
+                }
+                cmd.args(hooks);
                 if let Some(args) = arguments {
                     cmd.args(args);
                 }
@@ -351,6 +360,10 @@ fn desktop_environment(id: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next();
+    if mode.as_deref() == Some("--session-hook") {
+        desktop::hook(&args.next().unwrap_or_default());
+        return;
+    }
     if matches!(mode.as_deref(), Some("--dashboard-room-mcp" | "--project-memory" | "--room-run")) {
         let mut invoke = || -> Result<(), String> {
             let root = PathBuf::from(args.next().ok_or("Missing data directory")?);
@@ -450,6 +463,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            desktop::alert, desktop::open_folder,
             management::manage_projects,
             room::project_room,
             room::project_workers,

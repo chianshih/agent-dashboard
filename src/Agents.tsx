@@ -148,7 +148,7 @@ export function Agents({
             change({ [key]: { ...profile, ...patch } });
           return (
             <fieldset key={key}>
-              <legend>{key === "main" ? "Main agent" : "Mission agent"}</legend>
+              <legend>{key === "main" ? "Main agent" : "Mission"}</legend>
               <label>
                 Provider
                 <select
@@ -352,7 +352,7 @@ export function Agents({
               checked={relay}
               onChange={(e) => setRelay(e.target.checked)}
             />{" "}
-            Dashboard handoff · run Main → Project → Main as separate CLI calls
+            Dashboard mission · run Main → Project → Main as separate CLI calls
             using the selected profiles. Claude reviews use Opus.
           </label>
         )}

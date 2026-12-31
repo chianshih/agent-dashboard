@@ -1732,3 +1732,21 @@ dialog.tabMenu {
 .gitPanel .commitDraft select { width: auto; font: inherit; }
 .gitPanel .draftConfirm { width: min(470px, 90vw); }
 .gitPanel .draftConfirm .row { gap: 10px; }
+
+.deskActions, .swatches, .termFind:not([hidden]) {display:flex;gap:5px;align-items:center}
+.deskActions button {flex:1;background:#ffffff09;padding:7px}
+.swatches {padding:6px}
+.swatches button {height:25px;padding:0;text-align:center}
+.jumpBox {width:min(620px,90vw)}
+.jumpBox .row {justify-content:space-between;align-items:center;margin:6px 0}
+.jumpBox input[type=search] {width:100%;padding:10px}
+.jumpResults {max-height:54vh;overflow:auto}
+.jumpResults button {display:grid;grid-template-columns:1fr auto;text-align:left;width:100%;padding:9px;gap:3px}
+.jumpResults button[aria-current=true],.jumpResults button:hover {background:#384453}
+.jumpResults span,.jumpResults small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jumpResults small:first-child {grid-area:1/2;color:var(--accent)}
+.jumpResults small:last-child {grid-column:1/-1;color:var(--muted)}
+.terminal {position:relative}
+.termFind {position:absolute;right:0;top:0;z-index:10;background:var(--panel);padding:6px;box-shadow:0 4px 14px #0006;max-width:100%}
+.termFind input {min-width:0}
+.item .toolStep {font-size:.75em;color:var(--accent);overflow:hidden;text-overflow:ellipsis}

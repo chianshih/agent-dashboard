@@ -29,7 +29,7 @@ type Job = {
   profile: Profile;
   updated: number;
 };
-type Board = {
+export type Board = {
   projects: Project[];
   jobs: Job[];
   checked: number;
@@ -254,8 +254,10 @@ export function Management({
   selectWorker,
   settings,
   ready,
+  onBoard,
   request: opened,
 }: {
+  onBoard:(board:Board)=>void;
   request?: { project: number };
   forgetMain: (project: number) => void;
   start: (view: RoomView, profile: Profile) => void;
@@ -313,7 +315,7 @@ export function Management({
         setRoomError("");
       } catch (e) {
         if (disposed) return;
-        if (String(e).includes("Project Main has not been set up")) {
+        if (String(e).includes("Main has not been set up")) {
           setUnconfigured(id);
           return;
         }
@@ -390,6 +392,7 @@ export function Management({
       }
       previous.current = new Set(reports.map((j) => j.id + j.state));
       setBoard(data);
+      onBoard(data);
       if (action === "add" && "path" in args) {
         setQuery("");
         setSelected(
@@ -446,7 +449,7 @@ export function Management({
       try {
         view = await updateRoom(project.id, "view", {});
       } catch (e) {
-        if (!String(e).includes("Project Main has not been set up")) throw e;
+        if (!String(e).includes("Main has not been set up")) throw e;
         if (!profiles.main.model) {
           modal.current?.close();
           settings();

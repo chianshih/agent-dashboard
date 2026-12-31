@@ -195,6 +195,31 @@ async function test() {
   q("article button").click();
   await until(() => q(".attention")?.textContent.includes("Approval"));
   await exerciseIme();
+  window.dispatchEvent(new KeyboardEvent("keydown",{ctrlKey:true,shiftKey:true,code:"KeyP"}));
+  await until(()=>q(".jumpBox[open] .jumpResults button"));
+  q(".jumpBox").close();
+  q(".deskActions button:last-child").click();
+  await until(()=>q(".jumpBox[open] .jumpResults")?.textContent.includes("Permission"));
+  q(".jumpBox").close();
+  const inputArea=q(".claudePane:not([hidden]) .xterm-helper-textarea");
+  inputArea.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,ctrlKey:true,shiftKey:true,code:"KeyF"}));
+  await until(()=>q(".termFind:not([hidden]) input"));
+  const find=q(".termFind:not([hidden]) input");
+  find.value="this-search-has-no-match";
+  find.dispatchEvent(new Event("input"));
+  await until(()=>q(".termFind output").value==="Not found");
+  q(".termFind button:last-child").click();
+  const firstTab=q("nav .tab");
+  firstTab.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}));
+  await until(()=>q(".tabMenu[open] .swatches"));
+  q(".swatches button:nth-child(2)").click();
+  await until(()=>firstTab.style.borderTop);
+  for(const caption of ["Pin session","Unpin session"]){
+    firstTab.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}));
+    await until(()=>q(".tabMenu[open]")?.textContent.includes(caption));
+    [...document.querySelectorAll(".tabMenu button")].find(b=>b.textContent===caption).click();
+    await wait(40);
+  }
   await until(() => q(".gitButton")?.textContent.includes("main"));
   q(".gitButton").click();
   await until(() => q(".fileName"));
