@@ -242,7 +242,7 @@ fn start(
                     cmd.args(room::progress::tab_arguments(&path, provider)?);
                 }
                 if provider == Provider::Claude {
-                    desktop::settings(&key, &mut hooks)?;
+                    desktop::session_settings(&key, &mut hooks, room_project)?;
                 }
                 cmd.args(hooks);
                 if let Some(args) = arguments {
@@ -363,7 +363,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next();
     if mode.as_deref() == Some("--session-hook") {
-        desktop::hook(&args.next().unwrap_or_default());
+        desktop::hook(&args.next().unwrap_or_default(), args.next().and_then(|s|s.parse().ok()));
         return;
     }
     if matches!(mode.as_deref(), Some("--dashboard-room-mcp" | "--project-memory" | "--room-run")) {

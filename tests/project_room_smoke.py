@@ -144,6 +144,14 @@ class Room:
         assert reply["id"] == self.seq, reply
         return reply["result"], len(line.encode())
 
+    def verified(self, name, args, error=False):
+        # Simulate the trusted hook independently of MCP for worker-chain fixtures.
+        auth = args["user_authorization"]
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT OR REPLACE INTO main_prompt SELECT 1,session,?,? FROM room",
+                       (auth["turn"], auth["quote"]))
+        return self.tool(name, args, error)
+
     def tool(self, name, args=None, error=False):
         result, _ = self.request("tools/call", {"name": name, "arguments": args or {}})
         assert result["isError"] == error, result
@@ -208,16 +216,16 @@ def main():
                 db.execute("UPDATE room_automation SET chain_limit=2")
             assignment = {"role": "coding", "risk": "routine", "task": "Create one test file",
                           "acceptance": "Write fixture-output.txt"}
-            alpha.tool("delegate", assignment, error=True)
-            assert not alpha.tool("project_status")["recent"]
+            pending = alpha.tool("delegate", assignment)
+            assert pending["state"] == "approval" and pending["unverified"] == 1
             authorization = {"quote": "開始做", "scope": GOAL, "turn": "go-ahead-one"}
             assignment["user_authorization"] = authorization
-            first = alpha.tool("delegate", assignment)
-            second = alpha.tool("delegate", {**assignment, "task": "Create the second test file"})
+            first = alpha.verified("delegate", assignment)
+            second = alpha.verified("delegate", {**assignment, "task": "Create the second test file"})
             assert first["state"] == second["state"] == "queued"
-            duplicate = alpha.tool("delegate", assignment)
+            duplicate = alpha.verified("delegate", assignment)
             assert duplicate["id"] == first["id"] and duplicate["reused"]
-            alias = alpha.tool("delegate", {**assignment,
+            alias = alpha.verified("delegate", {**assignment,
                 "user_authorization": {**authorization, "turn": "duplicate-in-flight"}})
             assert alias["id"] == first["id"] and alias["reused"]
             beta.tool("handoff_get", {"id": first["id"]}, error=True)
@@ -228,7 +236,7 @@ def main():
             resumed, _ = alpha.start()
             assert sizes[0][0] < resumed < 3400
             progress = alpha.tool("project_progress")
-            assert {row["id"] for row in progress["tasks"]} == {first["id"], second["id"]}
+            assert {row["id"] for row in progress["tasks"]} == {first["id"], second["id"], pending["id"]}
             assert "fixture-output.txt" not in json.dumps(progress["memory"])
             assert not beta.tool("project_progress")["tasks"]
             for job in (first, second):
@@ -242,21 +250,21 @@ def main():
             assert not (alpha.path / "fixture-output.txt").exists()
             assert not (beta.path / "fixture-output.txt").exists()
             assert alpha.tool("project_status")["automation"]["legacy_remaining"] == 0
-            alpha.tool("delegate", {**assignment, "task": "One step beyond the limit"}, error=True)
-            later = alpha.tool("delegate", {**assignment,
+            alpha.verified("delegate", {**assignment, "task": "One step beyond the limit"}, error=True)
+            later = alpha.verified("delegate", {**assignment,
                 "user_authorization": {**authorization, "turn": "fresh-go-ahead"}})
             assert later["id"] != first["id"] and later["state"] == "queued"
             wait_until(lambda: alpha.tool("handoff_get", {"id": later["id"]}),
                        lambda data: data["state"] == "completed")
-            assert alpha.tool("delegate", {**assignment, "risk": "human", "task": "Product choice",
+            assert alpha.verified("delegate", {**assignment, "risk": "human", "task": "Product choice",
                 "user_authorization": {"turn": "human-risk", "quote": "開始做", "scope": "Product choice"}})["state"] == "approval"
-            simple = beta.tool("delegate", {"role":"simple","risk":"routine",
+            simple = beta.verified("delegate", {"role":"simple","risk":"routine",
                 "task":"Summarize the supplied notes", "acceptance":"One line",
                 "user_authorization":{"quote":"Summarize my notes","scope":"Recap","turn":"simple-1"}})
             recap = wait_until(lambda: beta.tool("handoff_get", {"id":simple["id"]}),
                                lambda data: data["state"] == "completed")
             assert "Short recap" in recap["summary"]
-            report = beta.tool("delegate", {"role":"report", "risk":"routine",
+            report = beta.verified("delegate", {"role":"report", "risk":"routine",
                 "task":"Lip model report from recorded results", "acceptance":"Write report.md",
                 "user_authorization":{"quote":"create a report for me","scope":"Lip model report","turn":"report-1"}})
             assert report["state"] == "queued"
@@ -266,7 +274,7 @@ def main():
             assert (root / "rooms/2/worktrees" / report["id"] / "report.md").read_text() == "# Lip model"
             assert not (beta.path / "report.md").exists()
             print("Report delegation after executable replacement passed.")
-            broken = beta.tool("delegate", {"role":"report","risk":"routine",
+            broken = beta.verified("delegate", {"role":"report","risk":"routine",
                 "task":"Lip model weekly report with broken response","acceptance":"Create report.md",
                 "user_authorization":{"quote":"create a weekly report","scope":"Lip model report","turn":"report-2"}})
             inspect = lambda: beta.tool("handoff_get", {"id":broken["id"]})
@@ -285,18 +293,18 @@ def main():
             query = "list the lips models name, feature points, infer time, ram usage, NPU usage"
             research = {"role": "research", "risk": "routine", "task": query,
                         "acceptance": "Report measured figures and missing data"}
-            beta.tool("delegate", research, error=True)
+            assert beta.tool("delegate", research)["state"] == "approval"
             research["user_authorization"] = {"quote": query, "scope": "Inspect existing evidence", "turn": "research-1"}
-            job = beta.tool("delegate", research)
+            job = beta.verified("delegate", research)
             assert job["state"] == "queued"
             result = wait_until(lambda: beta.tool("handoff_get", {"id": job["id"]}),
                                 lambda data: data["state"] == "decision")
             assert result["evidence"] == "baseline.txt"
-            assert len(beta.tool("project_status")["recent"]) == 4
+            assert len(beta.tool("project_status")["recent"]) == 5
             print("Direct research request, read-only worker and blocked automatic benchmark passed.")
             plain.start()
             assert plain.tool("project_status")["workspace"] == {"mode":"folder","git_dir":""}
-            direct = plain.tool("delegate", {"role":"coding","risk":"routine","task":"Write direct.txt",
+            direct = plain.verified("delegate", {"role":"coding","risk":"routine","task":"Write direct.txt",
                 "acceptance":"Check direct.txt","user_authorization":{"quote":"Write direct.txt",
                 "scope":"Folder edit","turn":"folder-1"}})
             finished = wait_until(lambda: plain.tool("handoff_get", {"id":direct["id"]}),
@@ -310,7 +318,7 @@ def main():
             (root / "worker-profile.json").write_text(json.dumps(claude))
             with sqlite3.connect(alpha.db) as db:
                 db.execute("UPDATE room SET main_profile=?", (json.dumps({**claude, "model":"sonnet"}),))
-            lookup = alpha.tool("delegate", {"role":"research","risk":"routine","task":"Find the baseline",
+            lookup = alpha.verified("delegate", {"role":"research","risk":"routine","task":"Find the baseline",
                 "acceptance":"Give its path","user_authorization":{"quote":"Find the baseline",
                 "turn":"find-baseline","scope":"Locate baseline"}})
             assert json.loads(lookup["profile"])["model"] == "haiku"

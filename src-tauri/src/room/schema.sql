@@ -90,3 +90,13 @@ CREATE TABLE IF NOT EXISTS room_workspace (
 );
 
 CREATE TABLE IF NOT EXISTS memory_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS main_prompt (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    session TEXT NOT NULL,
+    turn TEXT NOT NULL,
+    prompt TEXT NOT NULL
+);
+
+-- Pre-v7 chat grants were self-attested and cannot authorize new follow-ups.
+CREATE TABLE IF NOT EXISTS verified_grant (authorization TEXT PRIMARY KEY);

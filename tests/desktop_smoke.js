@@ -533,6 +533,16 @@ async function test() {
       !q(".management[open]") &&
       q('nav button[aria-pressed="true"]')?.textContent.includes("· Main"),
     );
+  q("[title='Projects and decisions']").click();
+  await projectPage("Missions");
+  for(const task of ["Build the room fixture","Verify the room fixture"]){
+    const approval = () => [...document.querySelectorAll(".management[open] .assignment")].find(a=>a.textContent.includes(task)&&a.querySelector(".primary"));
+    await until(approval);
+    if(task.startsWith("Build")&&!approval().textContent.includes("Unverified request")) throw Error("Missing manual verification warning");
+    approval().querySelector(".primary").click();
+    await until(()=>!approval());
+  }
+  q(".management button").click();
   await until(() => document.querySelectorAll(".workerTab button:first-child").length === 2);
   await until(() => q(".missionLatest")?.textContent.includes("Read · isolated.txt"));
   await until(() => [...document.querySelectorAll(".workerTab small")].every((item) => item.textContent === "completed"));

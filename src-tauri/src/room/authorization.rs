@@ -37,15 +37,58 @@ pub(super) fn normalized(parts: &[&str]) -> String {
 }
 
 impl Room {
+    pub(super) fn record_prompt(&self, session: &str, event: &Value) -> Result<String> {
+        let settings = self.settings()?;
+        let main: Profile =
+            serde_json::from_str(field(&settings, "main_profile")).map_err(error)?;
+        if main.provider != Provider::Claude
+            || settings["session"] != session
+            || event["hook_event_name"] != "UserPromptSubmit"
+        {
+            return Err("Unexpected Main hook".into());
+        }
+        // Replace the previous grant even for an unusable or oversized submission.
+        let prompt = value(event, "prompt", 1024).unwrap_or_default();
+        let turn = Uuid::new_v4().to_string();
+        let valid = event["session_id"] == session && !prompt.is_empty();
+        self.db.change(
+            "INSERT OR REPLACE INTO main_prompt(id,session,turn,prompt) VALUES(1,?,?,?)",
+            &[session, &turn, if valid { &prompt } else { "" }],
+        )?;
+        if !valid {
+            return Err("Unable to verify prompt".into());
+        }
+        Ok(turn)
+    }
+
+    pub(super) fn matches_prompt(&self, input: &Value) -> Result<bool> {
+        let auth = &input["user_authorization"];
+        let (Ok(turn), Ok(quote), Ok(_)) = (
+            value(auth, "turn", 80),
+            value(auth, "quote", 1024),
+            value(auth, "scope", 2048),
+        ) else {
+            return Ok(false);
+        };
+        let rows=self.db.query("SELECT prompt FROM main_prompt JOIN room ON room.session=main_prompt.session WHERE turn=?", &[&turn])?;
+        // Compare the entire prompt so a fragment cannot silently drop a negation.
+        Ok(rows.first().is_some_and(|row| {
+            field(row, "prompt")
+                .split_whitespace()
+                .eq(quote.split_whitespace())
+        }))
+    }
+
     pub(super) fn authorization(&self, input: &Value) -> Result<Authorization> {
         let auth = &input["user_authorization"];
-        let quote = value(auth, "quote", 1024)
-            .map_err(|_| "Delegate requires a direct user request or go-ahead from the current chat")?;
+        let quote = value(auth, "quote", 1024).map_err(|_| {
+            "Delegate requires a direct user request or go-ahead from the current chat"
+        })?;
         let scope = value(auth, "scope", 2048)?;
         let turn = value(auth, "turn", 80)?;
         let identity = normalized(&[&quote, &scope]);
         let previous = self.db.query(
-            "SELECT a.* FROM authorization_turn t JOIN chat_authorization a ON a.id=t.authorization WHERE t.turn=?",
+            "SELECT a.* FROM authorization_turn t JOIN chat_authorization a ON a.id=t.authorization WHERE t.turn=? AND a.id IN (SELECT authorization FROM verified_grant)",
             &[&turn],
         )?;
         if let Some(row) = previous.first() {
@@ -56,7 +99,7 @@ impl Room {
         }
         let similar = self.db.query(
             &format!(
-                "SELECT a.* FROM chat_authorization a WHERE a.identity=? AND EXISTS (
+                "SELECT a.* FROM chat_authorization a WHERE a.identity=? AND a.id IN (SELECT authorization FROM verified_grant) AND EXISTS (
                 SELECT 1 FROM authorized_work aw JOIN work w ON w.id=aw.work
                 WHERE aw.authorization=a.id AND (w.state IN {ACTIVE} OR w.state IN {INBOX})
             ) ORDER BY a.rowid DESC LIMIT 1"
@@ -74,6 +117,7 @@ impl Room {
                 "INSERT INTO chat_authorization(id,user_message,scope,identity,max_handoffs) VALUES(?,?,?,?,?)",
                 &[&id, &quote, &scope, &identity, &limit.to_string()],
             )?;
+            self.db.change("INSERT INTO verified_grant VALUES(?)", &[&id])?;
             Authorization {
                 id,
                 scope,
@@ -90,7 +134,7 @@ impl Room {
 
     pub(super) fn work_authorization(&self, work: &str) -> Result<Option<Authorization>> {
         Ok(self.db.query(
-            "SELECT a.* FROM authorized_work w JOIN chat_authorization a ON a.id=w.authorization WHERE w.work=?",
+            "SELECT a.* FROM authorized_work w JOIN chat_authorization a ON a.id=w.authorization WHERE w.work=? AND a.id IN (SELECT authorization FROM verified_grant)",
             &[work],
         )?.first().map(Authorization::from_row))
     }
@@ -169,10 +213,7 @@ pub(super) fn set_worker_default(root: &Path, profile: &Profile, initialize: boo
 pub(super) fn main_restrictions(provider: Provider, resuming: bool) -> Vec<String> {
     match provider {
         Provider::Claude => {
-            let mut args = vec![
-                "--disallowedTools",
-                "Bash,Edit,Write,MultiEdit,NotebookEdit,Agent,Task",
-            ];
+            let mut args = vec!["--tools", "Read,Grep,Glob", "--strict-mcp-config"];
             if resuming {
                 args.extend(["--system-prompt-snapshot", "off"]);
             }

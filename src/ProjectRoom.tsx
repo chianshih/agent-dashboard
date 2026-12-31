@@ -45,6 +45,7 @@ export type Handoff = WorkerTab & {
   events?: { kind: string; created: number }[];
   acceptance: string;
   risk: string;
+  unverified?: number;
   base: string;
   excludes_changes: number;
   source: string;
@@ -632,7 +633,7 @@ export function ProjectRoom({
         </p>
         <small>
           {view.settings.mode === "chat"
-            ? "Main can start paid missions from chat. Missions created here always wait for approval."
+            ? "Verified chat requests can start paid missions. Missions created here always wait for approval."
             : view.settings.mode === "limited"
               ? `${view.settings.allowance} missions left on the saved legacy grant.`
               : "Missions wait for approval before running."}
@@ -655,6 +656,7 @@ export function ProjectRoom({
               {JSON.parse(job.profile).model ||
                 JSON.parse(job.profile).provider}
             </b>
+            {!!job.unverified && <p>Unverified request · Check the task and scope before approving.</p>}
             <pre>{job.task}</pre>
             <small>Acceptance checks</small>
             <pre>{job.acceptance}</pre>

@@ -4,6 +4,14 @@ use std::{fs, io::Read, path::PathBuf, process::Command};
 use tauri::Emitter;
 
 pub fn settings(key: &str, args: &mut Vec<String>) -> Result<(), String> {
+    session_settings(key, args, None)
+}
+
+pub fn session_settings(
+    key: &str,
+    args: &mut Vec<String>,
+    project: Option<u64>,
+) -> Result<(), String> {
     let key = uuid::Uuid::parse_str(key).map_err(error)?;
     let exe = crate::dashboard_executable()?;
     let exe = exe
@@ -11,7 +19,6 @@ pub fn settings(key: &str, args: &mut Vec<String>) -> Result<(), String> {
         .ok_or("Invalid executable path")?
         .replace('\'', "'\\''");
     let command = format!("'{exe}' --session-hook {key}");
-    // Keep the notes hooks in the same --settings object.
     let mut config = if let Some(i) = args.iter().position(|s| s == "--settings") {
         args.remove(i);
         serde_json::from_str(&args.remove(i)).map_err(error)?
@@ -28,6 +35,10 @@ pub fn settings(key: &str, args: &mut Vec<String>) -> Result<(), String> {
         "Stop",
         "SessionEnd",
     ] {
+        let command = match (event, project) {
+            ("UserPromptSubmit", Some(id)) => format!("{command} {id}"),
+            _ => command.clone(),
+        };
         let entry = &mut config["hooks"][event];
         if entry.is_null() {
             *entry = json!([]);
@@ -65,10 +76,19 @@ fn signal(input: &Value) -> Option<(&'static str, String)> {
     Some((state, tool))
 }
 
-pub fn hook(key: &str) -> Option<()> {
+pub fn hook(key: &str, project: Option<u64>) -> Option<()> {
     let id = uuid::Uuid::parse_str(key).ok()?;
     let input: Value = serde_json::from_reader(std::io::stdin().take(4 * 1024 * 1024)).ok()?;
     let (state, tool) = signal(&input)?;
+    if let Some(project) = project {
+        if let Ok(turn) = crate::room::record_prompt(project, key, &input) {
+            println!(
+                "{}",
+                json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit",
+                "additionalContext":format!("Dashboard user_authorization turn ID: {turn}. Use the exact user prompt as quote.")}})
+            );
+        }
+    }
     let dir = storage().ok()?.join("sessions");
     fs::create_dir_all(&dir).ok()?;
     let tmp = dir.join(uuid::Uuid::new_v4().to_string());

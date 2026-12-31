@@ -60,7 +60,8 @@ fn args(role: &str, risk: &str) -> Value {
         "acceptance":"Return the observed result","goal":"Prove the fixture"})
 }
 
-fn confirmed_args(role: &str, risk: &str, turn: &str) -> Value {
+fn confirmed_args(room:&Room, role: &str, risk: &str, turn: &str) -> Value {
+    room.db.change("INSERT OR REPLACE INTO main_prompt SELECT 1,session,?,'開始做' FROM room", &[turn]).unwrap();
     let mut input = args(role, risk);
     input["user_authorization"] = json!({"turn":turn,"quote":"開始做","scope":"Prove the fixture"});
     input
@@ -176,12 +177,12 @@ fn mcp_scope_memory_and_handoffs() {
         call(&alpha, &a, "memory_query", &json!({"id":record["id"]})).unwrap()["status"],
         "verified"
     );
-    assert!(call(&alpha, &a, "delegate", &args("coding", "routine")).is_err());
+    assert_eq!(call(&alpha, &a, "delegate", &args("coding", "routine")).unwrap()["state"], "approval");
     let job = call(
         &alpha,
         &a,
         "delegate",
-        &confirmed_args("coding", "routine", "fixture-go-ahead"),
+        &confirmed_args(&alpha, "coding", "routine", "fixture-go-ahead"),
     )
     .unwrap();
     assert_eq!(job["state"], "queued");
@@ -204,13 +205,13 @@ fn automation_is_bounded_and_recovers_persistent_state() {
     let human = room.insert(&args("coding", "human"), "", 0).unwrap();
     assert_eq!(human["state"], "approval");
     let a = room
-        .delegate(&confirmed_args("qa", "routine", "legacy-approved"))
+        .delegate(&confirmed_args(&room, "qa", "routine", "legacy-approved"))
         .unwrap();
     let b = room
-        .delegate(&confirmed_args("coding", "routine", "legacy-approved"))
+        .delegate(&confirmed_args(&room, "coding", "routine", "legacy-approved"))
         .unwrap();
     let c = room
-        .delegate(&confirmed_args("review", "routine", "legacy-approved"))
+        .delegate(&confirmed_args(&room, "review", "routine", "legacy-approved"))
         .unwrap();
     for job in [&a, &b, &c] {
         assert_eq!(job["state"], "queued");
@@ -258,7 +259,7 @@ fn automation_is_bounded_and_recovers_persistent_state() {
 fn chat_resumes_only_the_finished_workers_thread_in_its_own_worktree() {
     let f = Fixture::new();
     let room = f.room(1);
-    let job = room.delegate(&confirmed_args("research", "routine", "chat")).unwrap();
+    let job = room.delegate(&confirmed_args(&room, "research", "routine", "chat")).unwrap();
     let id = field(&job, "id");
     let cwd = room.worktree_for(&job).unwrap();
     let thread = Uuid::new_v4().to_string();
@@ -448,7 +449,7 @@ fn chat_chain_blocks_replay_but_accepts_a_fresh_go_ahead_after_completion() {
         &json!({"mode":"chat","chain_limit":1,"worker_override":null}),
     )
     .unwrap();
-    let initial = confirmed_args("qa", "routine", "first-go-ahead");
+    let initial = confirmed_args(&room, "qa", "routine", "first-go-ahead");
     let first = room.delegate(&initial).unwrap();
     let id = field(&first, "id");
     assert_eq!(first["state"], "queued");
@@ -456,15 +457,16 @@ fn chat_chain_blocks_replay_but_accepts_a_fresh_go_ahead_after_completion() {
     assert_eq!(duplicate["id"], id);
     assert_eq!(duplicate["reused"], true);
     let concurrent = room
-        .delegate(&confirmed_args("qa", "routine", "another-in-flight"))
+        .delegate(&confirmed_args(&room, "qa", "routine", "another-in-flight"))
         .unwrap();
     assert_eq!(concurrent["id"], id);
     assert_eq!(concurrent["reused"], true);
-    let mut new_scope = initial.clone();
+    assert_eq!(room.delegate(&initial).unwrap()["state"],"approval");
+    let mut new_scope = confirmed_args(&room,"qa","routine","another-in-flight");
     new_scope["user_authorization"]["scope"] = json!("Different scope");
     assert!(room.delegate(&new_scope).is_err());
     assert!(room
-        .delegate(&confirmed_args("review", "routine", "first-go-ahead"))
+        .delegate(&confirmed_args(&room, "review", "routine", "first-go-ahead"))
         .is_err());
 
     room.db
@@ -474,7 +476,7 @@ fn chat_chain_blocks_replay_but_accepts_a_fresh_go_ahead_after_completion() {
     let reopened = f.room(1);
     assert_eq!(reopened.delegate(&initial).unwrap()["id"], id);
     let later = reopened
-        .delegate(&confirmed_args("qa", "routine", "later-go-ahead"))
+        .delegate(&confirmed_args(&reopened, "qa", "routine", "later-go-ahead"))
         .unwrap();
     assert_ne!(later["id"], id);
     assert_eq!(later["state"], "queued");
@@ -485,7 +487,7 @@ fn chat_chain_blocks_replay_but_accepts_a_fresh_go_ahead_after_completion() {
             &json!({"mode":"off","chain_limit":2,"worker_override":null}),
         )
         .unwrap();
-    let mut needs_review = confirmed_args("coding", "routine", "human-review");
+    let mut needs_review = confirmed_args(&reopened, "coding", "routine", "human-review");
     needs_review["user_authorization"]["scope"] = json!("A different implementation task");
     let pending = reopened.delegate(&needs_review).unwrap();
     assert_eq!(pending["state"], "approval");
@@ -514,7 +516,7 @@ fn legacy_rooms_migrate_conservatively_and_worker_overrides_are_local() {
     assert_eq!(alpha.settings().unwrap()["mode"], "off");
     assert_eq!(beta.settings().unwrap()["mode"], "limited");
     assert_eq!(beta.settings().unwrap()["allowance"], 2);
-    assert!(beta.delegate(&args("qa", "routine")).is_err());
+    assert_eq!(beta.delegate(&args("qa", "routine")).unwrap()["state"], "approval");
     assert_eq!(beta.settings().unwrap()["allowance"], 2);
 
     let global = Profile {
@@ -534,7 +536,7 @@ fn legacy_rooms_migrate_conservatively_and_worker_overrides_are_local() {
         .unwrap();
     assert_eq!(alpha.worker_profile().unwrap().model, "fixture");
     let delegated = beta
-        .delegate(&confirmed_args("qa", "routine", "legacy-go-ahead"))
+        .delegate(&confirmed_args(&beta, "qa", "routine", "legacy-go-ahead"))
         .unwrap();
     assert_eq!(delegated["state"], "queued");
     assert_eq!(
@@ -645,13 +647,13 @@ fn folder_missions_use_live_files_and_serialize_writers() {
     fs::rename(dir.join(".git"), f.0.join("unused-git")).unwrap();
     let room = f.room(1);
     assert_eq!(room.workspace().unwrap(), json!({"mode":"folder","git_dir":""}));
-    let coding = room.delegate(&confirmed_args("coding","routine","code")).unwrap();
+    let coding = room.delegate(&confirmed_args(&room, "coding","routine","code")).unwrap();
     let id = field(&coding,"id");
     assert_eq!(coding["base"], "folder");
     assert_eq!(coding["excludes_changes"], 0);
     assert_eq!(room.worktree_for(&coding).unwrap(), dir);
-    assert!(room.delegate(&confirmed_args("report","routine","conflict")).is_err());
-    let research = room.delegate(&confirmed_args("research","routine","read")).unwrap();
+    assert!(room.delegate(&confirmed_args(&room, "report","routine","conflict")).is_err());
+    let research = room.delegate(&confirmed_args(&room, "research","routine","read")).unwrap();
     assert_eq!(room.worktree_for(&research).unwrap(), dir);
     assert!(room.save_workspace(&json!({"mode":"folder","git_dir":""})).is_err());
     room.transition(id,"queued","running").unwrap();
@@ -661,7 +663,7 @@ fn folder_missions_use_live_files_and_serialize_writers() {
     }).unwrap();
     room.transition(id,"review_queued","reviewing").unwrap();
     room.transition(id,"reviewing","completed").unwrap();
-    let mut args = confirmed_args("qa","routine","qa");
+    let mut args = confirmed_args(&room, "qa","routine","qa");
     args["source"] = json!(id);
     let qa = room.delegate(&args).unwrap();
     let path = room.worktree_for(&qa).unwrap();
@@ -695,7 +697,7 @@ fn nested_repo_is_explicit_and_never_falls_back_to_parent() {
     let text = field(&report["projects"][0],"report");
     assert!(text.contains("new-code") && !text.contains("ignore-me"),"{text}");
     select("git",&child).unwrap();
-    let job = room.delegate(&confirmed_args("coding","routine","nested")).unwrap();
+    let job = room.delegate(&confirmed_args(&room, "coding","routine","nested")).unwrap();
     let dest = room.worktree_for(&job).unwrap();
     assert!(dest.join("only-child").exists());
     assert!(!dest.join("tracked").exists());
@@ -984,7 +986,7 @@ fn version_3_rooms_gain_the_resume_column() {
     drop(room);
     for _ in 0..2 {
         let room = f.room(1);
-        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 6);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 7);
         assert_eq!(room.work(field(&job, "id")).unwrap()["resume"], 0);
         // A half-applied upgrade, column present but still version 3, is harmless.
         room.db.exec("PRAGMA user_version=3").unwrap();
@@ -1536,7 +1538,7 @@ fn version_4_rooms_gain_the_warnings_column() {
     drop(room);
     for _ in 0..2 {
         let room = f.room(1);
-        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 6);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 7);
         assert_eq!(room.work(field(&job, "id")).unwrap()["warnings"], json!([]));
         room.db.exec("PRAGMA user_version=4").unwrap();
     }
@@ -1948,4 +1950,32 @@ fn only_closed_completed_work_verifies_explicit_proposals(){
     assert_eq!(rows.len(),1);
     assert_eq!(rows[0]["verified_by"],expected);
  }
+}
+
+#[test]
+fn main_hook_binds_prompt_to_session_and_rejects_fragments() {
+    let f = Fixture::new();
+    let mut main = profile();
+    main.provider=Provider::Claude;
+    let room=Room::open(&f.0,1,Some(&main)).unwrap();
+    let settings=room.settings().unwrap();
+    let session=field(&settings,"session");
+    let event=json!({"hook_event_name":"UserPromptSubmit","session_id":session,"prompt":"Please  check it"});
+    assert!(room.record_prompt("other",&event).is_err());
+    let turn=room.record_prompt(session,&event).unwrap();
+    let mut input=args("qa","routine");
+    input["user_authorization"]=json!({"turn":turn,"quote":"check it","scope":"QA"});
+    let pending=room.delegate(&input).unwrap();
+    assert_eq!(pending["state"],"approval");
+    assert_eq!(pending["unverified"],1);
+    assert!(room.work_authorization(field(&pending,"id")).unwrap().is_none());
+    input["user_authorization"]["quote"]=json!("Please check it");
+    assert_eq!(room.delegate(&input).unwrap()["state"],"queued");
+    let mut bad=event.clone();
+    bad["prompt"]=json!("a".repeat(1025));
+    assert!(room.record_prompt(session,&bad).is_err());
+    assert_eq!(room.delegate(&input).unwrap()["state"],"approval");
+    assert!(f.room(2).record_prompt(session,&event).is_err());
+    let flags=authorization::main_restrictions(Provider::Claude,true);
+    assert_eq!(flags,["--tools","Read,Grep,Glob","--strict-mcp-config","--system-prompt-snapshot","off"]);
 }

@@ -149,6 +149,16 @@ fi
 case "$*" in
   *--dashboard-room-mcp*)
     case "$*" in *"role research"*) ;; *) exit 18;; esac
+    python3 - "$@" <<'PYMAIN' || exit 26
+import json, shlex, sys, subprocess
+assert sys.argv[sys.argv.index("--tools")+1]=="Read,Grep,Glob"
+assert "--strict-mcp-config" in sys.argv
+hooks=json.loads(sys.argv[sys.argv.index("--settings")+1])["hooks"]
+command=hooks["UserPromptSubmit"][-1]["hooks"][0]["command"]
+event={"session_id":sys.argv[2],"hook_event_name":"UserPromptSubmit","prompt":"Test the fixture"}
+reply=subprocess.check_output(shlex.split(command),input=json.dumps(event),text=True)
+assert "turn ID" in json.loads(reply)["hookSpecificOutput"]["additionalContext"]
+PYMAIN
     case "$1" in
       --session-id)
         case "$*" in *--system-prompt-snapshot*) exit 14;; esac
@@ -225,11 +235,10 @@ requests=[
  {"method":"notifications/initialized"},
  {"id":2,"method":"tools/list"},
  {"id":3,"method":"tools/call","params":{"name":"project_status","arguments":{}}},
- {"id":4,"method":"tools/call","params":{"name":"delegate","arguments":{"role":"coding","risk":"routine","task":"Explore the room fixture","acceptance":"Create isolated.txt"}}},
  {"id":5,"method":"tools/call","params":{"name":"delegate","arguments":{"role":"coding","risk":"routine","task":"Build the room fixture","acceptance":"Create isolated.txt","user_authorization":{"turn":"fixture-approval","quote":"Build and test the room fixture","scope":"Build and test the room fixture"}}}},
 ]
 lines = subprocess.check_output([cfg["command"],*cfg["args"]],input="".join(json.dumps(dict(r,jsonrpc="2.0"))+"\n" for r in requests),text=True)
-init,tools,status,explore,job=[json.loads(s)["result"] for s in lines.splitlines()]
+init,tools,status,job=[json.loads(s)["result"] for s in lines.splitlines()]
 assert len(init["instructions"].encode()) < 3400
 assert "role research" in init["instructions"]
 guide = tomllib.loads(next(x for x in sys.argv if x.startswith("developer_instructions=")))["developer_instructions"]
@@ -238,8 +247,8 @@ assert "project_progress" in init["instructions"]
 assert len(tools["tools"])==7 and not status["isError"]
 board = json.loads(status["content"][0]["text"])
 assert board["project"]==1 and board["automation"]["mode"]=="chat"
-assert explore["isError"]
-assert json.loads(job["content"][0]["text"])["state"]=="queued"
+job=json.loads(job["content"][0]["text"])
+assert job["state"]=="approval" and job["unverified"]==1
 PYTHON
     echo "Main fixture"
     sleep 150

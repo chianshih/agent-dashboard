@@ -13,7 +13,10 @@
 1. **Agents → Defaults**　選擇帳號可用的模型，按 **Save defaults**。
 2. **Projects & decisions → Add project**　選擇可信任的工作目錄。Prototype 2 需要有初始提交的 Git 專案。
 3. **Open Main**　告訴 Main 你要的成果，例如「幫我整理這週的 Git 提交，寫成一份 Markdown 週報。」
-4. **Missions**　在左側點選任務，查看進度、產出的檔案和審查結果。
+4. **Missions**　看到 **Unverified request**，請核對任務與驗收條件，再按 **Approve & run** 或 **Reject**。Codex Main、缺少 hook、文字不符及超過 1024 bytes 的提示都需人工核准。衍生的 QA 也可能需要再次核准。
+5. 在左側點選任務，查看進度、產出的檔案和審查結果。
+
+Claude Main 只開放 Read、Grep、Glob 和 Dashboard MCP。更新後請結束舊 Main 再 Resume。Dashboard 在專案本機資料庫記錄最新的 Claude Main 提示以核對授權，已派工的引用及範圍會隨歷史保留。完整文字相符仍無法證明任務符合你的意圖。Claude worker 沿用 CLI 權限，若規則拒絕寫入或指令，請查看任務記錄。
 
 派工可能產生模型費用。想逐次確認，可在 **Automation → Dispatch** 選擇 **Require Dashboard review**。
 

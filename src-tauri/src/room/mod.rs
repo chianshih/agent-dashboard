@@ -188,6 +188,12 @@ impl Room {
         if db.one("PRAGMA user_version",&[])?["user_version"]==5 {
             db.transaction(||memory::migrate(&db))?;
         }
+        if db.one("PRAGMA user_version",&[])?["user_version"]==6 {
+            db.transaction(|| {
+                db.exec(include_str!("schema.sql"))?;
+                db.exec("PRAGMA user_version=7")
+            })?;
+        }
         let room=Self {
             id,
             root: root.into(),
@@ -318,13 +324,20 @@ impl Room {
         self.data.join("worktrees").join(id)
     }
 
-    // Native Main attests that the quote came from the current user's chat.
+    // Only the current local hook can attest to the submitted text.
     // Other entry points can only create reviewed work or inherit a saved authorization.
     fn delegate(&self, input: &Value) -> Result<Value> {
         let warnings = self.draft_warnings(input);
         self.db.transaction(|| {
-            let auth = self.authorization(input)?;
-            self.insert_work(input, "", 0, Some(&auth), &warnings)
+            if self.matches_prompt(input)? {
+                let auth = self.authorization(input)?;
+                self.insert_work(input, "", 0, Some(&auth), &warnings)
+            } else {
+                let mut job = self.insert_work(input, "", 0, None, &warnings)?;
+                self.event(field(&job, "id"), "unverified_authorization")?;
+                job["unverified"] = json!(1);
+                Ok(job)
+            }
         })
     }
 
@@ -641,7 +654,7 @@ impl Room {
 
     fn refresh(&self) -> Result<Value> {
         let mut jobs = self.db.query(
-            "SELECT * FROM work WHERE archived=0 ORDER BY rowid DESC",
+            "SELECT *, EXISTS(SELECT 1 FROM events e WHERE e.work=work.id AND e.kind='unverified_authorization') AS unverified FROM work WHERE archived=0 ORDER BY rowid DESC",
             &[],
         )?;
         for job in &mut jobs {
@@ -842,6 +855,7 @@ pub fn main_arguments(
     {
         return Err("Project Main launch does not match the registered session".into());
     }
+    room.db.exec("DELETE FROM main_prompt")?;
     let mut args = main.for_mission("main").flags(true)?;
     args.extend(authorization::main_restrictions(provider, resuming));
     let auth = room.db.one("SELECT mcp_token FROM room WHERE id=1", &[])?;
@@ -937,6 +951,11 @@ pub fn exists(root:&Path,project:u64)->bool{
     has_db(root, project) && Db::open(&root.join(format!("rooms/{project}/project.sqlite3")))
         .and_then(|db|db.one("SELECT id FROM room WHERE id=1",&[])).is_ok()
 }
+pub fn record_prompt(project:u64, session:&str, event:&Value)->Result<String>{
+    let room=Room::open(&management::storage()?, project, None)?;
+    room.record_prompt(session,event)
+}
+
 pub fn enable_memory(root:&Path,project:u64)->Result<()>{
     Room::open_mode(root,project,None,true).map(|_|())
 }

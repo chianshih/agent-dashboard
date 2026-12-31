@@ -17,7 +17,7 @@
 | 3A | P1 效率、狀態 hook、桌面通知、英文用語整理 | 已完成（`4b7477b`），驗證見 §0.1 |
 | 3B | P2 成果審查與檔案工作區 | 已完成，驗證見 §0.1 |
 | 4 | Memory 收斂成 SQLite 單一來源 | 已實作，驗證見 §0.3 |
-| 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 決策完成，接續實作 |
+| 5 | 權限與安全：Main 白名單、可驗證的授權、Claude worker 權限 | 已實作，驗證見 §0.4 |
 | 6 | 工程面：CI、CLI 相容性檢查、成功率指標、價格表、AGENTS.md | 未開始 |
 
 ### 0.1 P1 與 P2 整合（2026-12-31）
@@ -59,13 +59,20 @@ P 編號代表使用者功能，Step 代表 Harness 工程階段。先完成 Ste
 
 1. 用 `git log --oneline` 和 `git status` 確認目前在哪個階段。工作區裡未提交的 `cost`、`git/message`、`DailyCost`、`GitPanel`、`desktop_smoke`、`USER_GUIDE` 改動是使用者自己的，不要 commit（見 §2.2）。
 2. 重跑 §4 的驗證指令，確認基準線是綠的。
-3. 依 §0、§0.2 的進度繼續。Step 4 的決策已確認，見 §3.1。
+3. 依 §0、§0.2 的進度繼續。Step 4、5 已實作，詳見 §0.3、§0.4。
 
 ---
 
 ### 0.3 Step 4（2026-12-31）
 
 SQLite v6 支援未設定 Main 的專案、舊筆記備份與一次性匯入、唯讀匯出、搜尋及批次審核。只有成功且經 Main 結案的同一 run 提案會自動標示 main-review。一般對話不再寫入 Markdown。Rust 88 通過、6 略過，mock room 與桌面 smoke（含切頁、重啟及兩位小數費用）通過。匯入以日期、標題和項目符號分段，敏感字串檢查屬啟發式，無法保證辨識所有機密。
+
+### 0.4 Step 5（2026-12-31）
+
+- Claude Main 啟動與 Resume 限制為 Read、Grep、Glob 及 Dashboard MCP。Linux 上用 Claude Code 2.1.358、sonnet 別名、隔離 HOME、本機假模型端點確認兩種啟動都能看到 MCP 工具與 UserPromptSubmit 的 additionalContext。未向供應商送出請求。Claude worker 沿用現行 CLI 權限。
+- SQLite v7 只保留一筆目前的 Main hook 提示，最長 1024 bytes。核對專案、session、turn，完整文字只忽略空白差異，避免截掉否定語句。既有派工授權紀錄仍隨任務保留。無法核對時一律等待 Dashboard 核准。舊版自行聲明的授權無法用來自動追加任務。Codex 保留 read-only sandbox 與既有 MCP 設定，派工走人工核准。
+- 核對文字無法判斷語意，也無法防止有權改寫本機資料庫的程式。使用不可信專案時請選 Require Dashboard review。已存在的 tmux 對話要結束並 Resume 才會載入新參數。
+- Rust 89 通過、6 略過，mock room、前端建置、桌面 smoke 通過。桌面測試涵蓋 Claude hook 指令、Codex 未核實派工及 QA 逐次人工核准、重啟。一次平行測試出現 orphan recovery 失敗，單執行緒及重跑平行測試均通過，尚未確認偶發原因。未做實際付費派工或外部模型審查。
 
 ## 1. 背景與證據
 
