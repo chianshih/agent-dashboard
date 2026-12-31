@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { StatusLine } from "./Metrics";
 
 type Total = {
+  drafts: number;
+  draft_usd: number;
   usd: number;
   priced: number;
   skipped: number;
@@ -25,7 +27,10 @@ function dates(period: Period) {
   result.push(date.getTime() / 1000);
   return result;
 }
-const money = (n: number) => "$" + n.toFixed(2);
+const money = (n: number) => {
+  if (n > 0 && n < 0.000001) return "<$0.000001";
+  return "$" + n.toFixed(6).replace(/(\.\d{2}\d*?)0+$/, "$1");
+};
 const day = (t: number) =>
   new Date(t * 1000).toLocaleDateString(undefined, {
     month: "short",
@@ -36,6 +41,12 @@ export function DailyCost({ limits }: { limits?: StatusLine }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [period, setPeriod] = useState<Period>("Today");
   const [visible, setVisible] = useState(false);
+  const [revision, refreshUsage] = useState(0);
+  useEffect(() => {
+    const refresh = () => refreshUsage(n => n + 1);
+    window.addEventListener("dashboard-usage", refresh);
+    return () => window.removeEventListener("dashboard-usage", refresh);
+  }, []);
   const [today, setToday] = useState<Total>();
   const [report, setReport] = useState<{ data: Total; dates: number[] }>();
   const [error, setError] = useState("");
@@ -69,7 +80,7 @@ export function DailyCost({ limits }: { limits?: StatusLine }) {
       stopped = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [revision]);
   useEffect(() => {
     if (!visible) return;
     let stopped = false;
@@ -91,7 +102,7 @@ export function DailyCost({ limits }: { limits?: StatusLine }) {
     <>
       <button
         className="today"
-        title={error || "Open Claude usage dashboard"}
+        title={error || "Open usage dashboard"}
         aria-haspopup="dialog"
         onClick={() => {
           setVisible(true);
@@ -111,7 +122,7 @@ export function DailyCost({ limits }: { limits?: StatusLine }) {
         }}
       >
         <div className="row">
-          <h2 id="cost-title">Claude usage</h2>
+          <h2 id="cost-title">Usage and estimated cost</h2>
           <button onClick={() => dialog.current?.close()}>Done</button>
         </div>
         <div className="ranges">
@@ -160,6 +171,9 @@ export function DailyCost({ limits }: { limits?: StatusLine }) {
                 ))}
               </div>
             )}
+            {report.data.drafts > 0 && <p className="draftCost">
+              Git commit messages · {report.data.drafts} generated · {money(report.data.draft_usd)} included
+            </p>}
             <h3>Project breakdown</h3>
             {!report.data.priced && <p>No priced messages in this period.</p>}
             {Object.entries(report.data.projects)
@@ -178,8 +192,9 @@ export function DailyCost({ limits }: { limits?: StatusLine }) {
           5 hours {limits?.five ?? "—"}　7 days {limits?.week ?? "—"}
         </p>
         <p>
-          Local Claude transcripts and subagents at standard API rates. Actual
-          billing may differ. Limits appear when the status line reports them.
+          Includes local Claude transcripts, subagents and Git message generation
+          with Claude or Codex. Other Codex sessions are excluded. Estimated
+          API costs may differ from actual billing.
         </p>
       </dialog>
     </>

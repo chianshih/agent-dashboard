@@ -1,3 +1,4 @@
+pub(crate) mod drafts;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -83,6 +84,8 @@ fn estimate(model: &str, t: &Tokens) -> Option<f64> {
 
 #[derive(Default, Serialize)]
 pub struct Total {
+    drafts: usize,
+    draft_usd: f64,
     usd: f64,
     priced: usize,
     skipped: usize,
@@ -90,6 +93,7 @@ pub struct Total {
     projects: HashMap<String, f64>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Charge {
     at: i64,
     usd: Option<f64>,
@@ -165,21 +169,27 @@ fn visit(
     Ok(())
 }
 
+impl Total {
+    fn add(&mut self, charge: Charge, boundaries: &[i64]) {
+        if let Some(usd) = charge.usd {
+            self.usd += usd;
+            self.priced += 1;
+            let slot = boundaries.partition_point(|v| *v <= charge.at) - 1;
+            self.days[slot] += usd;
+            *self.projects.entry(charge.project).or_default() += usd;
+        } else {
+            self.skipped += 1;
+        }
+    }
+}
+
 fn summarize(records: HashMap<String, Charge>, boundaries: &[i64]) -> Total {
     let mut total = Total {
         days: vec![0.; boundaries.len() - 1],
         ..Default::default()
     };
     for charge in records.into_values() {
-        if let Some(usd) = charge.usd {
-            total.usd += usd;
-            total.priced += 1;
-            let slot = boundaries.partition_point(|v| *v <= charge.at) - 1;
-            total.days[slot] += usd;
-            *total.projects.entry(charge.project).or_default() += usd;
-        } else {
-            total.skipped += 1;
-        }
+        total.add(charge, boundaries);
     }
     total
 }
@@ -201,7 +211,9 @@ pub async fn daily_cost(boundaries: Vec<i64>) -> Result<Total, String> {
             )
             .map_err(super::error)?
         }
-        Ok(summarize(records, &boundaries))
+        let mut total = summarize(records, &boundaries);
+        drafts::include(&mut total, &boundaries)?;
+        Ok(total)
     })
     .await
     .map_err(super::error)?

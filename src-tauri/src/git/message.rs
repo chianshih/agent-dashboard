@@ -1,5 +1,5 @@
 use super::*;
-use crate::{agents::Profile, Provider};
+use crate::{agents::Profile, cost::drafts, Provider};
 use std::{fs, os::unix::fs::DirBuilderExt};
 
 #[derive(serde::Deserialize)]
@@ -10,7 +10,42 @@ pub struct Request {
     expected: Vec<String>,
 }
 
-fn generate(provider: Provider, prompt: &str, cwd: &Path) -> Result<String, String> {
+fn response(profile: &Profile, data: &[u8]) -> (Option<String>, Option<f64>) {
+    let mut message = None;
+    let mut cost = None;
+    // Native output contains prompts and potentially sensitive text. Retain only
+    // the final answer in memory and persist a single charge per invocation.
+    for event in serde_json::Deserializer::from_slice(data)
+        .into_iter::<serde_json::Value>()
+        .map_while(Result::ok)
+    {
+        match (profile.provider, event["type"].as_str()) {
+            (Provider::Claude, Some("result")) => {
+                cost = drafts::amount(profile, &event);
+                if event["is_error"] != true {
+                    message = event["result"].as_str().map(str::to_owned);
+                }
+            }
+            (Provider::Codex, Some("item.completed"))
+                if event["item"]["type"] == "agent_message" =>
+            {
+                message = event["item"]["text"].as_str().map(str::to_owned);
+            }
+            (Provider::Codex, Some("turn.completed")) => {
+                cost = drafts::amount(profile, &event);
+            }
+            _ => {}
+        }
+    }
+    (message, cost)
+}
+
+fn generate(
+    provider: Provider,
+    prompt: &str,
+    cwd: &Path,
+    project: &Path,
+) -> Result<String, String> {
     let profile = Profile {
         provider,
         model: String::new(),
@@ -31,7 +66,7 @@ fn generate(provider: Provider, prompt: &str, cwd: &Path) -> Result<String, Stri
                 r#"{"mcpServers":{}}"#,
                 "--no-session-persistence",
                 "--output-format",
-                "text",
+                "json",
             ]);
         }
         Provider::Codex => {
@@ -44,6 +79,7 @@ fn generate(provider: Provider, prompt: &str, cwd: &Path) -> Result<String, Stri
                 "--skip-git-repo-check",
                 "--ignore-user-config",
                 "--ephemeral",
+                "--json",
             ]);
         }
     }
@@ -64,6 +100,13 @@ fn generate(provider: Provider, prompt: &str, cwd: &Path) -> Result<String, Stri
         (child.wait_with_output(), writer.join())
     });
     let out = out.map_err(error)?;
+    let (message, usd) = response(&profile, &out.stdout);
+    // A paid request counts even if validation fails or the draft is discarded.
+    if usd.is_some() || out.status.success() {
+        if let Err(e) = drafts::record(project, usd) {
+            eprintln!("Could not save commit message usage: {e}");
+        }
+    }
     match out.status.code() {
         Some(0) => {}
         Some(124) => return Err("Commit message generation timed out.".into()),
@@ -78,7 +121,7 @@ fn generate(provider: Provider, prompt: &str, cwd: &Path) -> Result<String, Stri
     written
         .map_err(|_| "Could not send staged changes")?
         .map_err(error)?;
-    String::from_utf8(out.stdout).map_err(error)
+    message.ok_or_else(|| "The CLI returned no commit message.".into())
 }
 
 fn subject(output: &str) -> Result<String, String> {
@@ -159,7 +202,7 @@ pub async fn git_generate_message(path: PathBuf, request: Request) -> Result<Str
                 .mode(0o700)
                 .create(&dir)
                 .map_err(error)?;
-            let result = generate(request.provider, prompt, &dir);
+            let result = generate(request.provider, prompt, &dir, &path);
             let _ = fs::remove_dir_all(dir);
             result
         })

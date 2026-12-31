@@ -112,6 +112,11 @@ async function checkClaudeRoomResume(project, path) {
 async function test() {
   await until(() => q(".today b"));
   if (localStorage.getItem("restarting")) {
+    await until(() => q(".today b")?.textContent === "$4.001335");
+    q(".today").click();
+    await until(() => q(".draftCost")?.textContent.includes("$0.001335"));
+    if (q(".spend strong")?.textContent !== "$4.001335") throw Error("Wrong generation project");
+    q(".usage button").click();
     await until(
       () =>
         q(".panes.stack") &&
@@ -272,6 +277,8 @@ async function test() {
     await until(() => field.value === title && !field.disabled && document.activeElement === field);
     if (!q('[aria-label="Unstage z-' + provider + '"]') || !q(".commitDraft button").disabled)
       throw Error("Generation changed staging or allowed overwriting the draft");
+    const expected = provider === "codex" ? "$4.000105" : "$4.001335";
+    await until(() => q(".today b")?.textContent === expected);
     setText(field, title + " edited");
     await until(() => !q(".commitBox .primary").disabled);
     q(".commitBox .primary").click();

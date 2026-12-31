@@ -83,10 +83,10 @@ cat > "$root/bin/claude" <<'MOCK'
 if [ "$1" = "-p" ]; then
   case "$*" in
     *--no-session-persistence*)
-      case "$*" in *--strict-mcp-config*"--model haiku"*) ;; *) exit 37;; esac
+      case "$*" in *--strict-mcp-config*"--output-format json"*"--model haiku"*) ;; *) exit 37;; esac
       input=$(cat)
       case "$input" in *codex-only*|*+updated*) exit 38;; *+claude-only*) ;; *) exit 39;; esac
-      echo '{"subject":"Add Claude fixture"}'
+      printf '%s\n' '{"type":"result","total_cost_usd":0.00123,"result":"{\"subject\":\"Add Claude fixture\"}"}'
       exit 0;;
     *--dashboard-room-mcp*)
       input=$(cat)
@@ -182,9 +182,10 @@ if [ "$1" = "exec" ]; then
   prompt=$(cat)
   case "$prompt" in
     *"Git commit subject"*)
-      case "$*" in *"--sandbox read-only"*--ephemeral*"--model gpt-6-luna"*) ;; *) exit 37;; esac
+      case "$*" in *"--sandbox read-only"*--ephemeral*--json*"--model gpt-6-luna"*) ;; *) exit 37;; esac
       case "$prompt" in *claude-only*|*+updated*) exit 38;; *+codex-only*) ;; *) exit 39;; esac
-      echo '{"subject":"Add Codex fixture"}'
+      printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"subject\":\"Add Codex fixture\"}"}}'
+      printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":500,"output_tokens":100,"reasoning_output_tokens":40}}'
       exit 0;;
     *"You are this project's Main handling"*)
       final=

@@ -245,7 +245,7 @@ export function GitPanel({
           head: repo.commits[0]?.hash ?? "",
           expected: staged.map(item => item.file),
         },
-      });
+      }).finally(() => window.dispatchEvent(new Event("dashboard-usage")));
       focusDraft.current = true;
       setMessage(draft);
       return "";
