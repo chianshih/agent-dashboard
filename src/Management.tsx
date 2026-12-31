@@ -824,8 +824,9 @@ export function Management({
                     </button>
                     <h3>Remove project</h3>
                     <p>
-                      Close project sessions and forget tasks and reports. Files
-                      and project memories stay on disk.
+                      Close project sessions and forget tasks and reports. Project
+                      files and memories stay on disk. Mission workspaces are
+                      deleted, including changes not applied to the project.
                     </p>
                     {remove !== p.id && (
                       <button onClick={() => setRemove(p.id)}>Remove</button>
@@ -834,7 +835,7 @@ export function Management({
                       <div className="row">
                         <span>
                           End this project’s Main and forget its tasks and
-                          reports? Adding the same folder again starts a new
+                          reports? Mission workspaces are deleted. Adding the same folder again starts a new
                           discussion and keeps project memories.
                         </span>
                         <button onClick={() => setRemove(undefined)}>

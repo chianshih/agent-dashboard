@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Profile } from "./Agents";
 import type { Repo } from "./GitPanel";
-import { MissionEditor, activeStates, room, stateName, workerName, type Handoff, type WorkerTab } from "./ProjectRoom";
+import { MissionEditor, WorkspaceWarnings, activeStates, diskSize, ignoredNotice, room, stateName, workerName, type Handoff, type WorkerTab } from "./ProjectRoom";
 
 const icons: Record<string, string> = {
   simple: "M5 5h14M5 12h14M5 19h8",
@@ -100,8 +100,48 @@ export function WorkerTree({ items, selected, select, chatTab, contextMenu }: {
   </>;
 }
 
-function MissionFiles({ path, work, project, reload }: {
-  path: string; work: Handoff; project: number; reload: () => void;
+function ApplyMission({ work, project, reload, fail }: {
+  work: Handoff; project: number; reload: () => void; fail: (message: string) => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const count = work.changed_files ?? 0;
+  const warning = note && <p role="alert">{note}</p>;
+  // The pane shows an unfinished apply at the top.
+  if (work.unfinished_apply) return null;
+  // `unapplied` is false only while the project still holds the result.
+  if (count && work.unapplied === false) return <><p>Applied to project</p>{warning}</>;
+  if (!work.can_apply) return <>{work.apply_error && <p>{work.apply_error}</p>}{warning}</>;
+  const label = work.applied ? "Apply again" : "Apply to project";
+  async function apply() {
+    setBusy(true);
+    fail("");
+    try {
+      const result = await room<{ note?: string }>(project, "apply", { id: work.id });
+      setNote(result.note ?? "");
+      reload();
+    } catch (e) {
+      fail(String(e));
+    }
+    setBusy(false);
+    setConfirming(false);
+  }
+  return <>
+    {warning}
+    {!confirming ? <button onClick={() => setConfirming(true)}>{label}</button> : <>
+      <p>Apply {count} {count === 1 ? "file" : "files"} to the project? This changes the project’s working files without committing.
+        {["failed", "interrupted", "review_failed", "blocked"].includes(work.state) && " These files are unverified."}</p>
+      <div className="row">
+        <button disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+        <button className="primary" disabled={busy} onClick={apply}>Apply {count} {count === 1 ? "file" : "files"}</button>
+      </div>
+    </>}
+  </>;
+}
+
+function MissionFiles({ path, work, project, reload, fail }: {
+  path: string; work: Handoff; project: number; reload: () => void; fail: (message: string) => void;
 }) {
   const { state, id, recovery } = work;
   const [files, setFiles] = useState<Repo["files"]>();
@@ -155,6 +195,7 @@ function MissionFiles({ path, work, project, reload }: {
         </div>
       ))}
     {files && files.length > 100 && <small>Showing the first 100 files</small>}
+    <ApplyMission work={work} project={project} reload={reload} fail={fail}/>
   </div>;
 }
 
@@ -174,6 +215,7 @@ export function WorkerPane({ worker, chat, review }: {
   const [work, setWork] = useState<Handoff>();
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   useEffect(() => {
     let disposed = false;
     let timer = 0;
@@ -209,6 +251,18 @@ export function WorkerPane({ worker, chat, review }: {
     }
     setStarting(false);
   }
+  async function discard() {
+    setStarting(true);
+    setError("");
+    try {
+      await room(worker.project, "discard_workspace", { id: worker.id, confirm_unapplied: !!work?.unapplied });
+      reload((n) => n + 1);
+    } catch (e) {
+      setError(String(e));
+    }
+    setDiscarding(false);
+    setStarting(false);
+  }
   const [result, ...reviews] = (work?.summary ?? "").trim().split("\nMain review: ");
   const verdict = reviews.join("\nMain review: ");
   return (
@@ -234,8 +288,23 @@ export function WorkerPane({ worker, chat, review }: {
                 <Icon kind="chat"/>Chat in terminal
               </button>
             )}
+            {work.workspace_bytes !== undefined && <button disabled={starting} onClick={() => setDiscarding(true)}>
+              Delete workspace</button>}
           </div>
         </div>
+        {discarding && <div className="missionBox missionRecovery">
+          <p>Delete this mission’s workspace ({diskSize(work.workspace_bytes, work.workspace_capped)})? Everything in the worktree is removed. The log is kept.</p>
+          {!!work.ignored_files && <p>{ignoredNotice(work.ignored_files)}</p>}
+          {work.unapplied && <p>It has changes that were not applied to the project. They will be lost.</p>}
+          <div className="row">
+            <button disabled={starting} onClick={() => setDiscarding(false)}>Cancel</button>
+            <button className="danger" disabled={starting} onClick={discard}>Delete workspace</button>
+          </div>
+        </div>}
+        {work.unfinished_apply && <div className="missionBox missionRecovery" role="alert">
+          <h3>Unfinished apply</h3>
+          <p>{work.apply_error}</p>
+        </div>}
         <div className="missionFacts">
           <div><small>Model</small><b title={work.native_model || profileOf(work).model}>{modelName(work, work.native_model)}</b></div>
           <div><small>Elapsed</small><b>{elapsed(work)}</b></div>
@@ -258,6 +327,7 @@ export function WorkerPane({ worker, chat, review }: {
               {work.task.length > 320 ? <details><summary>{work.task.split("\n")[0].slice(0, 160)}…</summary><pre>{work.task}</pre></details> : <pre>{work.task}</pre>}
               <details><summary>Acceptance checks</summary><pre>{work.acceptance}</pre></details>
             </div>
+            {!!work.warnings?.length && <div className="missionBox"><WorkspaceWarnings list={work.warnings}/></div>}
             {work.recovery && <div className="missionBox missionRecovery">
               <h3>Recovered files · Unverified</h3>
               <p>Found {work.recovery.count} changed {work.recovery.count === 1 ? "file" : "files"} in the isolated worktree. Inspect the changes below before retrying or using them.</p>
@@ -273,7 +343,7 @@ export function WorkerPane({ worker, chat, review }: {
               <code>{work.worktree}</code>
             </div>}
             {work.base !== "folder" && work.worktree && work.state !== "queued" && <MissionFiles path={work.worktree}
-              work={work} project={worker.project} reload={() => reload((n) => n + 1)}/>}
+              work={work} project={worker.project} reload={() => reload((n) => n + 1)} fail={setError}/>}
             {work.evidence && <Evidence text={work.evidence}/>}
           </div>
           <div>
@@ -295,6 +365,7 @@ export function WorkerPane({ worker, chat, review }: {
               <h3>Workspace</h3>
               {work.base === "folder" ? <small>Folder mode · direct edits</small> :
                 <><small>Base revision</small><code title={work.base}>{work.base.slice(0, 12)}</code></>}
+              {work.discarded && <p>Workspace deleted.</p>}
               {work.source && <><small>Source handoff</small><code>{work.source.slice(0, 8)}</code></>}
               {work.worktree && <><small>{work.base === "folder" ? "Project folder" : "Worktree"}</small><code>{work.worktree}</code></>}
               {!!work.excludes_changes && <p>Local changes were excluded at dispatch.</p>}

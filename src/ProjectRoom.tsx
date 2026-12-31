@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ProjectPage } from "./Management";
 import type { Profile } from "./Agents";
@@ -22,6 +22,17 @@ export type WorkerTab = {
 export type Handoff = WorkerTab & {
   chat_error?: string;
   can_resume?: boolean;
+  warnings?: string[];
+  applied?: boolean;
+  can_apply?: boolean;
+  unapplied?: boolean;
+  changed_files?: number;
+  workspace_bytes?: number;
+  workspace_capped?: boolean;
+  discarded?: boolean;
+  apply_error?: string;
+  unfinished_apply?: boolean;
+  ignored_files?: number;
   activity?: { count: number; steps: ToolStep[] };
   recovery?: {
     count: number;
@@ -76,6 +87,28 @@ export type RoomView = {
 export function room<T>(project: number, action: string, args: object = {}) {
   return invoke<T>("project_room", { project, action, args });
 }
+
+export const diskSize = (bytes = 0, capped?: boolean) =>
+  (capped ? "at least " : "") + (bytes / 1048576).toFixed(1) + " MB";
+
+export function WorkspaceWarnings({ list }: { list?: string[] }) {
+  if (!list?.length) return null;
+  return (
+    <div>
+      <small>Not in this mission’s workspace</small>
+      <ul>
+        {list.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export const ignoredNotice = (count?: number) =>
+  count
+    ? `${count > 1000 ? "More than 1000" : count} ignored ${count === 1 ? "file" : "files"}, such as build output or reports saved in ignored folders, will also be deleted.`
+    : "";
 
 export const activeStates = new Set([
   "queued",
@@ -330,6 +363,58 @@ export function ProjectRoom({
   const [memory, setMemory] = useState<Memory>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [archiving, setArchiving] = useState<{ job: Handoff; remove: boolean }>();
+  const [size, setSize] = useState("");
+  useEffect(() => {
+    if (!visible || page !== "Workspace") return;
+    let live = true;
+    room<{ bytes: number; capped: boolean }>(view.project, "workspace_size").then(
+      (total) => live && setSize(diskSize(total.bytes, total.capped)),
+      () => live && setSize(""),
+    );
+    return () => {
+      live = false;
+    };
+  }, [view.project, page, visible]);
+
+  // A mission that still has a worktree asks whether to delete it too.
+  async function archive(job: Handoff) {
+    if (job.base && job.base !== "folder") {
+      setBusy(true);
+      try {
+        const detail = await room<Handoff>(view.project, "job", { id: job.id });
+        if (detail.workspace_bytes !== undefined) {
+          setArchiving({ job: detail, remove: false });
+          return;
+        }
+      } catch (e) {
+        setError(String(e));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    await act("archive", { id: job.id });
+  }
+
+  async function confirmArchive({ job, remove }: { job: Handoff; remove: boolean }) {
+    if (remove) {
+      setBusy(true);
+      try {
+        await change(view.project, "discard_workspace", {
+          id: job.id,
+          confirm_unapplied: !!job.unapplied,
+        });
+      } catch (e) {
+        setError(String(e));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    setArchiving(undefined);
+    await act("archive", { id: job.id });
+  }
 
   async function act(action: string, args: object) {
     setBusy(true);
@@ -416,6 +501,7 @@ export function ProjectRoom({
           {view.workspace.mode === "folder" ? "Folder mode" : "Git worktree"} ·{" "}
           {view.workspace.git_dir || "Git off"}
         </small>
+        {size && <p>Mission workspaces on disk: {size}</p>}
       </div>
       <div hidden={page !== "Automation"}>
         <h3>Mission dispatch</h3>
@@ -580,6 +666,7 @@ export function ProjectRoom({
             <pre>{job.task}</pre>
             <small>Acceptance checks</small>
             <pre>{job.acceptance}</pre>
+            <WorkspaceWarnings list={job.warnings} />
             {job.source && (
               <p>
                 Source handoff <code>{job.source}</code>
@@ -658,7 +745,7 @@ export function ProjectRoom({
               ) : (
                 <button
                   disabled={busy}
-                  onClick={() => act("archive", { id: job.id })}
+                  onClick={() => archive(job)}
                 >
                   Archive
                 </button>
@@ -677,7 +764,8 @@ export function ProjectRoom({
           <p>No runs yet. Approved missions will appear here.</p>
         )}
         {workers.map((job) => (
-          <div className="missionEntry" key={job.id}>
+          <Fragment key={job.id}>
+          <div className="missionEntry">
             <button onClick={() => openWorker(job)} title={job.task}>
               <b>{job.role === "qa" ? "QA" : job.role}</b>
               <small
@@ -699,12 +787,33 @@ export function ProjectRoom({
             {!activeStates.has(job.state) && (
               <button
                 disabled={busy}
-                onClick={() => act("archive", { id: job.id })}
+                onClick={() => archive(job)}
               >
                 Archive
               </button>
             )}
           </div>
+          {archiving?.job.id === job.id && (
+            <div className="row">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={archiving.remove}
+                  onChange={(e) => setArchiving({ ...archiving, remove: e.target.checked })}
+                />
+                Also delete its workspace ({diskSize(archiving.job.workspace_bytes, archiving.job.workspace_capped)}).{" "}
+                {ignoredNotice(archiving.job.ignored_files)}
+              </label>
+              {archiving.job.unapplied && (
+                <span className="pending">It has changes not applied to the project; deleting loses them.</span>
+              )}
+              <button onClick={() => setArchiving(undefined)}>Cancel</button>
+              <button disabled={busy} onClick={() => confirmArchive(archiving)}>
+                Archive mission
+              </button>
+            </div>
+          )}
+          </Fragment>
         ))}
         {view.archived > 0 && (
           <details

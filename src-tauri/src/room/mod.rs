@@ -3,6 +3,7 @@ mod authorization;
 pub mod chat;
 mod db;
 pub mod progress;
+mod results;
 mod rpc;
 mod runner;
 pub(crate) mod workspace;
@@ -16,6 +17,7 @@ use crate::{
 use authorization::{normalized, Authorization};
 use db::{Db, Result};
 use serde_json::{json, Value};
+pub use results::remove_worktrees;
 use std::{
     fs::{self, File},
     os::unix::fs::DirBuilderExt,
@@ -178,6 +180,15 @@ impl Room {
                 db.exec("PRAGMA user_version=4")
             })?;
         }
+        if db.one("PRAGMA user_version", &[])?["user_version"] == 4 {
+            db.transaction(|| {
+                db.exec(include_str!("schema.sql"))?;
+                if db.query("SELECT 1 FROM pragma_table_info('work') WHERE name='warnings'", &[])?.is_empty() {
+                    db.exec("ALTER TABLE work ADD COLUMN warnings TEXT NOT NULL DEFAULT ''")?;
+                }
+                db.exec("PRAGMA user_version=5")
+            })?;
+        }
         Ok(Self {
             id,
             root: root.into(),
@@ -207,6 +218,7 @@ impl Room {
     fn work(&self, id: &str) -> Result<Value> {
         let mut value = self.db.one("SELECT * FROM work WHERE id=?", &[uuid(id)?])?;
         value.as_object_mut().unwrap().remove("mcp_token");
+        results::expand_warnings(&mut value);
         Ok(value)
     }
 
@@ -308,15 +320,17 @@ impl Room {
     // Native Main attests that the quote came from the current user's chat.
     // Other entry points can only create reviewed work or inherit a saved authorization.
     fn delegate(&self, input: &Value) -> Result<Value> {
+        let warnings = self.draft_warnings(input);
         self.db.transaction(|| {
             let auth = self.authorization(input)?;
-            self.insert_work(input, "", 0, Some(&auth))
+            self.insert_work(input, "", 0, Some(&auth), &warnings)
         })
     }
 
     fn insert(&self, input: &Value, parent: &str, depth: u64) -> Result<Value> {
+        let warnings = self.draft_warnings(input);
         self.db
-            .transaction(|| self.insert_work(input, parent, depth, None))
+            .transaction(|| self.insert_work(input, parent, depth, None, &warnings))
     }
 
     fn insert_work(
@@ -325,6 +339,7 @@ impl Room {
         parent: &str,
         depth: u64,
         authorization: Option<&Authorization>,
+        warnings: &str,
     ) -> Result<Value> {
         let role = value(input, "role", 12)?;
         if !matches!(role.as_str(), "report" | "research" | "simple" | "coding" | "review" | "qa") {
@@ -393,8 +408,8 @@ impl Room {
         profile.flags(false)?;
         let profile = serde_json::to_string(&profile).map_err(error)?;
         self.db.change(
-            "INSERT INTO work(id,mcp_token,role,task,acceptance,risk,state,profile,base,excludes_changes,source,parent,depth) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            &[&id,&Uuid::new_v4().to_string(),&role,&task,&acceptance,&risk,state,&profile,&base,excludes_changes,&source,parent,&depth.to_string()],
+            "INSERT INTO work(id,mcp_token,role,task,acceptance,risk,state,profile,base,excludes_changes,source,parent,depth,warnings) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            &[&id,&Uuid::new_v4().to_string(),&role,&task,&acceptance,&risk,state,&profile,&base,excludes_changes,&source,parent,&depth.to_string(),warnings],
         )?;
         if let Some(auth) = authorization {
             self.db.change(
@@ -407,10 +422,11 @@ impl Room {
     }
 
     fn approve(&self, id: &str) -> Result<Value> {
-        self.db.transaction(|| self.approve_work(id))
+        let warnings = self.draft_warnings(&self.work(id)?);
+        self.db.transaction(|| self.approve_work(id, &warnings))
     }
 
-    fn approve_work(&self, id: &str) -> Result<Value> {
+    fn approve_work(&self, id: &str, warnings: &str) -> Result<Value> {
         let job = self.work(id)?;
         if job["state"] != "approval" {
             return Err("This handoff is no longer waiting for approval".into());
@@ -421,8 +437,8 @@ impl Room {
         }
         let (base, excludes_changes) = self.prepare_workspace(field(&job,"role"), field(&job,"source"))?;
         self.db.change(
-            "UPDATE work SET base=?,excludes_changes=? WHERE id=?",
-            &[&base, excludes_changes, id],
+            "UPDATE work SET base=?,excludes_changes=?,warnings=? WHERE id=?",
+            &[&base, excludes_changes, warnings, id],
         )?;
         self.transition(id, "approval", "queued")?;
         self.work(id)
@@ -481,6 +497,8 @@ impl Room {
     }
 
     fn resume(&self, id: &str) -> Result<()> {
+        // Keeps the workspace from being discarded between the check and the queueing.
+        let _workspace = self.workspace_lock()?;
         self.db.transaction(|| {
             let job = self.work(id)?;
             self.resumable(&job)?;
@@ -501,6 +519,9 @@ impl Room {
 
     // Returns the mission to start: the same one for a review, otherwise a fresh copy.
     fn retry(&self, id: &str) -> Result<String> {
+        let old = self.work(id)?;
+        let review_only = old["state"] == "review_failed" || (old["state"] == "interrupted" && !field(&old, "outcome").is_empty());
+        let warnings = if review_only { String::new() } else { self.draft_warnings(&old) };
         self.db.transaction(|| {
             let job = self.work(id)?;
             let state = field(&job, "state");
@@ -528,10 +549,10 @@ impl Room {
             // the copy's follow-ups wait for approval.
             let draft = json!({"role":job["role"],"risk":job["risk"],"task":job["task"],
                 "acceptance":job["acceptance"],"source":job["source"]});
-            let copy = self.insert_work(&draft, "", 0, None)?;
+            let copy = self.insert_work(&draft, "", 0, None, &warnings)?;
             let copy = field(&copy, "id");
             self.event(copy, "created_in_dashboard")?;
-            self.approve_work(copy)?;
+            self.approve_work(copy, &warnings)?;
             self.event(id, "retried")?;
             Ok(copy.into())
         })
@@ -667,6 +688,7 @@ impl Room {
         )?;
         for job in &mut jobs {
             job.as_object_mut().unwrap().remove("mcp_token");
+            results::expand_warnings(job);
             if job["role"] != "decision" && job["state"] != "approval" {
                 job["worktree"] = json!(self.job_dir(job));
             }
@@ -694,7 +716,7 @@ impl Room {
                 let id = uuid(field(input, "id"))?;
                 if self.work(id)?["base"] == FOLDER { return Ok(json!([])); }
                 let dir = self.worktree(id);
-                if dir.canonicalize().map_err(error)? != dir {
+                if dir.canonicalize().ok().as_ref() != Some(&dir) {
                     return Err("Worktree unavailable".into());
                 }
                 return Ok(json!(crate::git::mission_changes(&dir)?));
@@ -716,8 +738,21 @@ impl Room {
                         }
                     }
                 }
+                self.workspace_facts(&mut job)?;
                 return Ok(job);
             }
+            "apply" => {
+                if let Some(note) = self.apply(&value(input, "id", 36)?)? {
+                    let mut view = self.refresh()?;
+                    view["note"] = json!(note);
+                    return Ok(view);
+                }
+            }
+            "discard_workspace" => {
+                let id = value(input, "id", 36)?;
+                self.discard_workspace(&id, input["confirm_unapplied"] == true)?;
+            }
+            "workspace_size" => return Ok(self.workspace_size()),
             "automation" => self.ui_automation(input)?,
             "grant" => {
                 let count = input["count"]
@@ -747,8 +782,9 @@ impl Room {
                     "role":input["role"], "risk":"human", "task":input["task"],
                     "acceptance":input["acceptance"], "source":input["source"]
                 });
+                let warnings = self.draft_warnings(&draft);
                 self.db.transaction(|| {
-                    let job = self.insert_work(&draft, "", 0, None)?;
+                    let job = self.insert_work(&draft, "", 0, None, &warnings)?;
                     self.event(field(&job, "id"), "created_in_dashboard")
                 })?;
             }

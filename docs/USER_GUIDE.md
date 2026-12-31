@@ -22,7 +22,7 @@
 在 **Projects & decisions → 選擇專案 → Workspace** 選擇模式，按 **Save workspace**。
 
 - **Folder mode**　直接修改工作目錄，不建立備份。可選 **Git off**，或用 **Choose repo…** 只顯示某個獨立子 repo。
-- **Git worktree**　以所選 repo 的最新提交建立隔離工作區，修改需自行合併。
+- **Git worktree**　以所選 repo 的最新提交建立隔離工作區。完成後在任務頁按 **Apply to project**，把修改套用到專案（不會提交）。
 
 例如將整個 `Project/` 設為工作目錄，選 Folder mode，再把 Git 指向 `Project/code/`。Agent 仍可讀取旁邊的文件，Git 面板只列出 `code/` 的異動。這不會移除外層 Git 或清除暫存區。
 
@@ -43,5 +43,7 @@
 | 卸離 Agent 或任務 | 在分頁或左側項目按右鍵選 **Detach**。執行會繼續，可從 **Workspace → Reattach** 接回。 |
 | 任務失敗，想找回檔案 | Git worktree 模式先看 **Recovered files**。檔案尚未驗證，請檢查後再使用。 |
 | 任務失敗或逾時 | 在任務頁按 **Resume**，於原工作區接續同一段對話；沒有可接續的對話時，按 **Retry from scratch** 建立新任務並立即執行。只有 Main 審查失敗時，按 **Retry review**。 |
+| 把任務成果放進專案 | Git worktree 任務頁按 **Apply to project**。修改會成為未提交的變更；與現有檔案衝突時不會改動任何東西。 |
+| 清掉任務的工作區 | 任務頁按 **Delete workspace**，或封存時勾選一併刪除。未套用的修改會消失。移除專案也會刪除其任務工作區。 |
 
 [回報問題或建議](https://github.com/chianshih/agent-dashboard/issues/new/choose) · 公開貼文前請移除金鑰、私人路徑和對話內容。

@@ -48,6 +48,12 @@ Manual checks
 
 ## Verification history
 
+### Mission results (2026-12-31)
+
+Apply to project backs up every path the patch touches under the room's `<id>.apply-backup/`, restores and verifies them if any step fails, and keeps the backup (blocking further applies) if it cannot. It refuses submodule changes, another repository and an open mission chat. Workspace deletion unregisters only its own worktree (no `git worktree prune`) and asks for confirmation unless the project still holds the applied result. These, cleanup on project removal and the pre-dispatch workspace warnings were checked with Rust tests against temporary Git repositories (Git 2.43.0), including forced failures from read-only directories, plus the room smoke test with mock CLIs. No model calls were made.
+
+Not verified: the new controls in the running desktop app, a real tmux chat blocking apply or deletion, disk-full or a killed process during apply, Git LFS and other content filters, CRLF conversion, very large repositories, and whether a live Main follows the warning guidance.
+
 ### Dispatch reliability (2026-12-31)
 
 Schema-enforced output, the single repair call, the idle and total time limits, Resume and Retry were checked with Rust tests against mock CLI scripts and with the room smoke test. Live-provider resume and repair remain unverified, except that Claude Code 2.1.358 `--json-schema` returns `structured_output` in the stream-json result event (one haiku call, verified by the designer). Against a local fake model endpoint (no model calls), Claude Code 2.1.358 returned `structured_output` with `--tools ""`, in plan mode and after `--resume`, and Codex CLI 0.180.0 `codex exec --sandbox <mode> resume <id>` applied the sandbox and `--output-schema`. `codex exec resume` rejects `--no-subagents`; the thread kept the original choice.

@@ -191,7 +191,7 @@ fn mcp_scope_memory_and_handoffs() {
         f.room(1).settings().unwrap()["session"],
         alpha.settings().unwrap()["session"]
     );
-    assert!(rpc::MAIN_GUIDE.len() < 1400);
+    assert!(rpc::MAIN_GUIDE.len() < 1500);
 }
 
 #[test]
@@ -629,7 +629,7 @@ fn shared_progress_is_bounded_and_scoped_to_one_project() {
             "body":"測".repeat(600),"evidence":"fixture"})).unwrap();
     }
     assert_eq!(current()["memory"].as_array().unwrap().len(),3);
-    assert!(room.startup(rpc::MAIN_GUIDE).len() < 3400);
+    assert!(room.startup(rpc::MAIN_GUIDE).len() < 3550);
     let nested = room.path.join("nested");
     fs::create_dir(&nested).unwrap();
     assert_eq!(Store(f.0.clone()).project_at(&nested).unwrap(),Some(1));
@@ -982,7 +982,7 @@ fn version_3_rooms_gain_the_resume_column() {
     drop(room);
     for _ in 0..2 {
         let room = f.room(1);
-        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 4);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 5);
         assert_eq!(room.work(field(&job, "id")).unwrap()["resume"], 0);
         // A half-applied upgrade, column present but still version 3, is harmless.
         room.db.exec("PRAGMA user_version=3").unwrap();
@@ -1251,4 +1251,635 @@ sleep 30 & wait"#,
     assert!(ready, "the mock CLI never started");
     assert!(mock.join("recorded").exists(), "no pid file naming the wrapper");
     assert!(stopped, "the CLI outlived its runner");
+}
+
+fn commit(dir: &Path) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","--no-gpg-sign","-qm","more"]);
+}
+
+// Every file outside .git, plus the index, to show a refusal changed nothing.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with(".git") {
+                continue;
+            }
+            let mode = std::os::unix::fs::PermissionsExt::mode(&path.symlink_metadata().unwrap().permissions());
+            if path.is_dir() {
+                files.push((path.clone(), mode.to_le_bytes().to_vec()));
+                pending.push(path);
+            } else {
+                let mut content = fs::read(&path).unwrap();
+                content.extend(mode.to_le_bytes());
+                files.push((path.clone(), content));
+            }
+        }
+    }
+    files.push(("index".into(), fs::read(dir.join(".git/index")).unwrap()));
+    files.sort();
+    files
+}
+
+// A completed coding mission that changed, deleted and added files in its worktree.
+fn coded(room: &Room) -> (String, PathBuf) {
+    fs::write(room.path.join("gone"), "old\n").unwrap();
+    commit(&room.path);
+    let id = queued(room, "coding");
+    let dir = room.worktree_for(&room.work(&id).unwrap()).unwrap();
+    fs::write(dir.join("tracked"), "changed\n").unwrap();
+    fs::remove_file(dir.join("gone")).unwrap();
+    fs::write(dir.join("added"), [0u8, 1, 2]).unwrap();
+    git(&dir, &["add", "added"]);
+    fs::create_dir(dir.join("notes")).unwrap();
+    fs::write(dir.join("notes/new.txt"), "new\n").unwrap();
+    finish(room, &id);
+    (id, dir)
+}
+
+fn finish(room: &Room, id: &str) {
+    room.transition(id, "queued", "running").unwrap();
+    room.finish_worker(id, runner::WorkerResult {
+        outcome: "completed".into(), summary: "Done".into(), evidence: "e".into(), question: String::new(),
+    }).unwrap();
+    room.transition(id, "review_queued", "reviewing").unwrap();
+    room.transition(id, "reviewing", "completed").unwrap();
+}
+
+fn events(room: &Room, id: &str, kind: &str) -> usize {
+    room.db.query("SELECT id FROM events WHERE work=? AND kind=?", &[id, kind]).unwrap().len()
+}
+
+#[test]
+fn apply_leaves_the_changes_uncommitted_and_runs_once() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, _) = coded(&room);
+    fs::write(room.path.join("staged"), "mine\n").unwrap();
+    git(&room.path, &["add", "staged"]);
+    let state = || (
+        git(&room.path, &["diff", "--cached"]),
+        git(&room.path, &["rev-parse", "HEAD"]),
+        fs::read(room.path.join(".git/index")).unwrap(),
+    );
+    let before = state();
+    let job = room.ui("job", &json!({"id":id})).unwrap();
+    assert_eq!((&job["can_apply"], &job["changed_files"], &job["applied"]), (&json!(true), &json!(4), &json!(false)));
+    assert_eq!(job["unapplied"], true);
+    assert!(job["workspace_bytes"].as_u64().unwrap() > 0);
+    assert!(room.ui("workspace_size", &json!({})).unwrap()["bytes"].as_u64().unwrap() > 0);
+
+    room.ui("apply", &json!({"id":id})).unwrap();
+    assert_eq!(state(), before);
+    assert_eq!(fs::read_to_string(room.path.join("tracked")).unwrap(), "changed\n");
+    assert_eq!(fs::read(room.path.join("added")).unwrap(), [0u8, 1, 2]);
+    assert_eq!(fs::read_to_string(room.path.join("notes/new.txt")).unwrap(), "new\n");
+    assert!(!room.path.join("gone").exists());
+    let job = room.ui("job", &json!({"id":id})).unwrap();
+    assert_eq!((&job["applied"], &job["unapplied"]), (&json!(true), &json!(false)));
+
+    let applied = snapshot(&room.path);
+    let refusal = room.apply(&id).unwrap_err();
+    assert!(refusal.contains("already applied or conflicts") && refusal.contains("tracked"), "{refusal}");
+    assert_eq!(snapshot(&room.path), applied);
+    assert_eq!(events(&room, &id, "applied"), 1);
+}
+
+#[test]
+fn refused_apply_changes_nothing() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, dir) = coded(&room);
+    let refused = |expected: &str| {
+        let before = snapshot(&room.path);
+        let refusal = room.apply(&id).unwrap_err();
+        assert!(refusal.contains(expected), "{refusal}");
+        assert_eq!(snapshot(&room.path), before);
+        assert_eq!(events(&room, &id, "applied"), 0);
+    };
+    fs::write(room.path.join("tracked"), "my edit\n").unwrap();
+    refused("Conflicting: tracked");
+    fs::write(room.path.join("tracked"), "base\n").unwrap();
+
+    fs::create_dir(room.path.join("notes")).unwrap();
+    fs::write(room.path.join("notes/new.txt"), "mine\n").unwrap();
+    refused("Already exists: notes/new.txt");
+    fs::remove_dir_all(room.path.join("notes")).unwrap();
+    // A file, or a symlink, where a parent directory is needed.
+    fs::write(room.path.join("notes"), "file").unwrap();
+    refused("Already exists: notes/new.txt");
+    fs::remove_file(room.path.join("notes")).unwrap();
+    std::os::unix::fs::symlink(f.0.join("beta"), room.path.join("notes")).unwrap();
+    let before = fs::read_dir(f.0.join("beta")).unwrap().count();
+    assert!(room.apply(&id).is_err());
+    assert_eq!(fs::read_dir(f.0.join("beta")).unwrap().count(), before);
+    fs::remove_file(room.path.join("notes")).unwrap();
+
+    std::os::unix::fs::symlink("tracked", dir.join("link")).unwrap();
+    refused("regular untracked files");
+}
+
+#[test]
+fn apply_needs_a_finished_mission_with_its_own_worktree() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let pending = room.insert(&args("coding", "routine"), "", 0).unwrap();
+    assert!(room.apply(field(&pending, "id")).unwrap_err().contains("finish"));
+    let id = queued(&room, "coding");
+    assert!(room.apply(&id).unwrap_err().contains("finish"));
+    let dir = room.worktree_for(&room.work(&id).unwrap()).unwrap();
+    finish(&room, &id);
+    assert!(room.apply(&id).unwrap_err().contains("no changes"));
+    assert_eq!(events(&room, &id, "applied"), 0);
+    fs::write(dir.join("tracked"), "changed\n").unwrap();
+    room.save_workspace(&json!({"mode":"folder","git_dir":""})).unwrap();
+    assert!(room.apply(&id).is_err(), "project left Git mode");
+    room.save_workspace(&json!({"mode":"git","git_dir":room.path})).unwrap();
+    fs::rename(&dir, f.0.join("moved")).unwrap();
+    assert!(room.apply(&id).unwrap_err().contains("unavailable"));
+    assert_eq!(fs::read_to_string(room.path.join("tracked")).unwrap(), "base\n");
+
+    let other = f.room(2);
+    other.save_workspace(&json!({"mode":"folder","git_dir":""})).unwrap();
+    let id = queued(&other, "coding");
+    finish(&other, &id);
+    assert!(other.apply(&id).unwrap_err().contains("Folder mode"));
+    assert!(other.discard_workspace(&id, true).unwrap_err().contains("no separate workspace"));
+}
+
+#[test]
+fn discard_is_guarded_and_leaves_a_readable_mission() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let (id, dir) = coded(&room);
+    let listed = || git(&room.path, &["worktree", "list", "--porcelain"]).contains(&id);
+    let running = queued(&room, "coding");
+    room.worktree_for(&room.work(&running).unwrap()).unwrap();
+    assert!(room.discard_workspace(&running, true).unwrap_err().contains("finish"));
+
+    let mut input = args("qa", "routine");
+    input["source"] = json!(id);
+    let qa = field(&room.insert(&input, "", 0).unwrap(), "id").to_owned();
+    assert!(room.discard_workspace(&id, true).unwrap_err().contains("still uses"));
+    room.ui("reject", &json!({"id":qa})).unwrap();
+
+    assert!(room.ui("discard_workspace", &json!({"id":id})).unwrap_err().contains("not applied"));
+    assert!(dir.is_dir() && listed());
+    room.test_chats = vec![id.clone()];
+    assert!(room.discard_workspace(&id, true).unwrap_err().contains("chat"));
+    room.test_chats.clear();
+    let listed = || git(&room.path, &["worktree", "list", "--porcelain"]).contains(&id);
+    let orphan = orphan_wrapper();
+    fs::write(room.data.join(format!("{id}.pid")), orphan.id().to_string()).unwrap();
+    assert!(room.discard_workspace(&id, true).unwrap_err().contains("shutting down"));
+    stop_wrapper(orphan);
+    fs::write(room.data.join(format!("{id}.log")), "evidence").unwrap();
+
+    room.ui("discard_workspace", &json!({"id":id,"confirm_unapplied":true})).unwrap();
+    assert!(!dir.exists() && !listed());
+    assert_eq!(events(&room, &id, "workspace_discarded"), 1);
+    let job = room.ui("job", &json!({"id":id})).unwrap();
+    assert_eq!((&job["discarded"], &job["can_resume"]), (&json!(true), &json!(false)));
+    assert!(job["worktree"].is_null() && field(&job, "chat_error").contains("deleted"));
+    assert_eq!(job["log"], "evidence");
+    assert!(room.ui("changes", &json!({"id":id})).is_err());
+    assert!(room.apply(&id).is_err());
+    assert!(room.resume(&id).is_err());
+    assert!(room.chat(&id, &room.work(&id).unwrap()).is_err());
+    assert!(room.discard_workspace(&id, true).unwrap_err().contains("already deleted"));
+    assert!(room.approved_base(&id).is_err());
+}
+
+#[test]
+fn discard_after_apply_needs_no_confirmation_and_stays_inside_the_room() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, dir) = coded(&room);
+    room.apply(&id).unwrap();
+    // Work added after applying must not be dropped silently.
+    fs::write(dir.join("later"), "chat edit").unwrap();
+    assert!(room.discard_workspace(&id, false).is_err());
+    fs::remove_file(dir.join("later")).unwrap();
+    // A worktree Git no longer knows is still removed.
+    let admin = PathBuf::from(fs::read_to_string(dir.join(".git")).unwrap().trim().trim_start_matches("gitdir: "));
+    let saved = fs::read(dir.join(".git")).unwrap();
+    assert!(admin.is_dir());
+    assert_eq!(room.ui("job", &json!({"id":id})).unwrap()["unapplied"], false);
+    fs::remove_dir_all(&admin).unwrap();
+    fs::write(dir.join(".git"), saved).unwrap();
+    room.discard_workspace(&id, true).unwrap();
+    assert!(!dir.exists());
+
+    let id = queued(&room, "coding");
+    let dir = room.worktree_for(&room.work(&id).unwrap()).unwrap();
+    finish(&room, &id);
+    fs::remove_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&room.path, &dir).unwrap();
+    assert!(room.discard_workspace(&id, true).is_err());
+    assert!(room.path.join("tracked").is_file());
+}
+
+#[test]
+fn warnings_name_what_the_worktree_will_lack() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    fs::write(room.path.join(".gitignore"), "build/\n").unwrap();
+    commit(&room.path);
+    for name in ["build", "drafts", "AITeam", "deps/lib", ".agent-dashboard"] {
+        fs::create_dir_all(room.path.join(name)).unwrap();
+        fs::write(room.path.join(name).join("file.md"), "x").unwrap();
+    }
+    git(&room.path.join("deps/lib"), &["init", "-q"]);
+    git(&room.path.join("AITeam"), &["init", "-q"]);
+    fs::write(room.path.join("tracked"), "dirty\n").unwrap();
+    let mut input = args("coding", "routine");
+    input["task"] = json!("Fix AITeam/ using drafts/file.md, tracked and missing/none.txt");
+    let pending = room.insert(&input, "", 0).unwrap();
+    let list: Vec<String> = serde_json::from_value(pending["warnings"].clone()).unwrap();
+    let line = |prefix: &str| list.iter().find(|l| l.starts_with(prefix)).cloned().unwrap_or_default();
+    assert_eq!(line("Mentioned"), "Mentioned but not in the base commit: AITeam/, drafts/file.md");
+    assert_eq!(line("Uncommitted"), "Uncommitted changes: tracked");
+    assert_eq!(line("Untracked"), "Untracked: AITeam/, deps/, drafts/");
+    assert_eq!(line("Ignored"), "Ignored: build/");
+    assert_eq!(line("Nested"), "Nested repositories: AITeam/, deps/lib/");
+    assert!(!pending.to_string().contains("agent-dashboard"));
+
+    // Refreshed at approval, and visible to Main.
+    fs::write(room.path.join("late"), "x").unwrap();
+    let id = field(&pending, "id");
+    let approved = room.approve(id).unwrap();
+    assert!(approved["warnings"].to_string().contains("late"));
+    assert_eq!(room.inspect_work(id).unwrap()["warnings"], approved["warnings"]);
+    let view = room.refresh().unwrap();
+    assert_eq!(view["jobs"][0]["warnings"], approved["warnings"]);
+
+    assert_eq!(room.warnings(&Uuid::new_v4().to_string(), "AITeam/"), "");
+    fs::rename(room.path.join(".git"), f.0.join("moved-git")).unwrap();
+    assert_eq!(room.warnings("", "AITeam/"), "");
+    let pending = room.insert(&args("coding", "routine"), "", 0).unwrap();
+    assert_eq!(pending["warnings"], json!([]));
+}
+
+#[test]
+fn version_4_rooms_gain_the_warnings_column() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let job = room.insert(&args("qa", "routine"), "", 0).unwrap();
+    room.db
+        .exec("ALTER TABLE work DROP COLUMN warnings; PRAGMA user_version=4")
+        .unwrap();
+    drop(room);
+    for _ in 0..2 {
+        let room = f.room(1);
+        assert_eq!(room.db.one("PRAGMA user_version", &[]).unwrap()["user_version"], 5);
+        assert_eq!(room.work(field(&job, "id")).unwrap()["warnings"], json!([]));
+        room.db.exec("PRAGMA user_version=4").unwrap();
+    }
+}
+
+#[test]
+fn forgetting_a_project_removes_its_worktrees_but_not_its_database() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, dir) = coded(&room);
+    let chat = queued(&room, "coding");
+    let open = room.worktree_for(&room.work(&chat).unwrap()).unwrap();
+    finish(&room, &chat);
+
+    remove_worktrees(&f.0, 1, || Err("tmux unavailable".into()));
+    assert!(dir.is_dir() && open.is_dir());
+    let kept = chat.clone();
+    remove_worktrees(&f.0, 1, move || Ok(vec![kept]));
+    assert!(!dir.exists() && open.is_dir());
+
+    Store(f.0.clone()).forget(1, |_| Ok(())).unwrap();
+    assert!(!open.exists());
+    let listed = git(&room.path, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains(&id) && !listed.contains(&chat));
+    assert!(room.data.join("project.sqlite3").is_file());
+}
+
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn numbered(first: &str, last: &str) -> String {
+    let middle: String = (0..20).map(|i| format!("{i}\n")).collect();
+    format!("{first}\n{middle}{last}\n")
+}
+
+// Runs a coding mission whose worktree is edited by `change`.
+fn mission(room: &Room, change: impl FnOnce(&Path)) -> (String, PathBuf) {
+    let id = queued(room, "coding");
+    let dir = room.worktree_for(&room.work(&id).unwrap()).unwrap();
+    change(&dir);
+    finish(room, &id);
+    (id, dir)
+}
+
+fn backup(room: &Room, id: &str) -> PathBuf {
+    room.data.join(format!("{id}.apply-backup"))
+}
+
+#[test]
+fn a_half_written_apply_is_restored_byte_for_byte() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    fs::create_dir(room.path.join("ro")).unwrap();
+    let names = ["a.txt", "ro/b.txt", "z.txt"];
+    for name in names {
+        fs::write(room.path.join(name), numbered("top", "end")).unwrap();
+    }
+    commit(&room.path);
+    let (id, _) = mission(&room, |dir| {
+        for name in names {
+            fs::write(dir.join(name), numbered("mission", "end")).unwrap();
+        }
+    });
+    fs::write(room.path.join("z.txt"), numbered("top", "USER EDIT")).unwrap();
+    chmod(&room.path.join("z.txt"), 0o600);
+    chmod(&room.path.join("ro"), 0o555);
+    let before = snapshot(&room.path);
+    let result = room.apply(&id);
+    let after = snapshot(&room.path);
+    chmod(&room.path.join("ro"), 0o755);
+    let refusal = result.unwrap_err();
+    assert!(refusal.contains("The project files were restored"), "{refusal}");
+    assert_eq!(after, before);
+    assert!(!backup(&room, &id).exists());
+    assert_eq!(events(&room, &id, "applied"), 0);
+}
+
+#[test]
+fn a_failed_copy_or_deletion_after_the_patch_is_restored() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    fs::create_dir(room.path.join("ro")).unwrap();
+    fs::write(room.path.join("ro/k"), "k\n").unwrap();
+    commit(&room.path);
+    // An untracked file that cannot be created, then a deletion Git only warns about.
+    let (copy, _) = mission(&room, |dir| {
+        fs::write(dir.join("tracked"), "changed\n").unwrap();
+        fs::create_dir(dir.join("aaa")).unwrap();
+        fs::write(dir.join("aaa/first"), "1").unwrap();
+        fs::write(dir.join("ro/new"), "n").unwrap();
+    });
+    let (delete, _) = mission(&room, |dir| {
+        fs::write(dir.join("tracked"), "changed\n").unwrap();
+        fs::remove_file(dir.join("ro/k")).unwrap();
+    });
+    for (id, expected) in [(copy, "ro/new"), (delete, "Could not delete ro/k")] {
+        chmod(&room.path.join("ro"), 0o555);
+        let before = snapshot(&room.path);
+        let result = room.apply(&id);
+        let after = snapshot(&room.path);
+        chmod(&room.path.join("ro"), 0o755);
+        let refusal = result.unwrap_err();
+        assert!(refusal.contains(expected) && refusal.contains("were restored"), "{refusal}");
+        assert_eq!(after, before);
+        assert!(!backup(&room, &id).exists());
+    }
+}
+
+#[test]
+fn apply_waits_for_a_leftover_backup_an_open_chat_and_the_same_repository() {
+    let f = Fixture::new();
+    let mut room = f.room(1);
+    let (id, _) = coded(&room);
+    fs::create_dir(backup(&room, &id)).unwrap();
+    fs::write(backup(&room, &id).join("evidence"), "keep").unwrap();
+    let refusal = room.apply(&id).unwrap_err();
+    assert!(refusal.contains(&format!("{id}.apply-backup")), "{refusal}");
+    assert_eq!(fs::read_to_string(backup(&room, &id).join("evidence")).unwrap(), "keep");
+    fs::remove_dir_all(backup(&room, &id)).unwrap();
+
+    room.test_chats = vec![id.clone()];
+    assert!(room.apply(&id).unwrap_err().contains("chat"));
+    room.test_chats.clear();
+
+    // A clone would take the patch cleanly, so only the repository check stops it.
+    git(&room.path, &["clone", "-q", ".", "clone"]);
+    room.save_workspace(&json!({"mode":"git","git_dir":room.path.join("clone")})).unwrap();
+    let refusal = room.apply(&id).unwrap_err();
+    assert!(refusal.contains("another repository"), "{refusal}");
+    assert_eq!(fs::read_to_string(room.path.join("clone/tracked")).unwrap(), "base\n");
+    assert_eq!(events(&room, &id, "applied"), 0);
+}
+
+#[test]
+fn a_record_failure_after_applying_is_a_note_not_an_error() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, _) = coded(&room);
+    fs::create_dir(room.data.join(format!("{id}.applied"))).unwrap();
+    let note = room.apply(&id).unwrap().unwrap();
+    assert!(note.contains("could not record"), "{note}");
+    assert_eq!(fs::read_to_string(room.path.join("tracked")).unwrap(), "changed\n");
+}
+
+#[test]
+fn undoing_an_applied_mission_makes_it_unapplied_again() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, dir) = coded(&room);
+    let mut input = args("review", "routine");
+    input["source"] = json!(id);
+    let pending = room.insert(&input, "", 0).unwrap();
+    let review = field(&pending, "id").to_owned();
+    room.approve(&review).unwrap();
+    let copy = room.worktree_for(&room.work(&review).unwrap()).unwrap();
+    finish(&room, &review);
+    let unapplied = |id: &str| room.ui("job", &json!({"id":id})).unwrap()["unapplied"] == true;
+    assert!(unapplied(&id) && unapplied(&review));
+    assert_eq!(room.apply(&id).unwrap(), None);
+    // The follow-up holds the same changes as its source.
+    assert!(!unapplied(&id) && !unapplied(&review));
+    fs::write(copy.join("extra"), "review notes").unwrap();
+    assert!(unapplied(&review));
+    fs::remove_file(copy.join("extra")).unwrap();
+
+    // An edited untracked file is no longer the mission's result.
+    fs::write(room.path.join("notes/new.txt"), "edited").unwrap();
+    assert!(unapplied(&id));
+    git(&room.path, &["checkout", "-q", "."]);
+    git(&room.path, &["clean", "-fdq"]);
+    let job = room.ui("job", &json!({"id":id})).unwrap();
+    assert_eq!((&job["unapplied"], &job["can_apply"], &job["applied"]), (&json!(true), &json!(true), &json!(true)));
+    assert!(room.discard_workspace(&id, false).unwrap_err().contains("not applied"));
+    assert!(room.discard_workspace(&review, false).is_err());
+    assert!(dir.is_dir());
+    room.apply(&id).unwrap();
+    room.discard_workspace(&review, false).unwrap();
+    room.discard_workspace(&id, false).unwrap();
+}
+
+// A registration whose directory is temporarily missing, as on an unmounted drive.
+fn away(f: &Fixture, repo: &Path) -> impl Fn() -> bool {
+    let usb = f.0.join(format!("usb-{}", Uuid::new_v4()));
+    git(repo, &["worktree", "add", "-q", "--detach", usb.to_str().unwrap()]);
+    let admin = fs::read_to_string(usb.join(".git")).unwrap();
+    let admin = PathBuf::from(admin.trim().trim_start_matches("gitdir: "));
+    fs::rename(&usb, usb.with_extension("away")).unwrap();
+    move || admin.join("gitdir").is_file()
+}
+
+#[test]
+fn removing_workspaces_keeps_the_users_other_worktrees() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let kept = away(&f, &room.path);
+    let (discarded, first) = mission(&room, |_| {});
+    let (broken, second) = mission(&room, |_| {});
+    let (forgotten, _) = mission(&room, |_| {});
+    room.discard_workspace(&discarded, false).unwrap();
+    // Git cannot validate a worktree without its .git file.
+    fs::remove_file(second.join(".git")).unwrap();
+    room.discard_workspace(&broken, true).unwrap();
+    assert!(!first.exists() && !second.exists() && kept());
+    let listed = git(&room.path, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains(&discarded) && !listed.contains(&broken), "{listed}");
+
+    // A workspace made before the project switched repositories.
+    git(&room.path, &["clone", "-q", ".", "clone"]);
+    room.save_workspace(&json!({"mode":"git","git_dir":room.path.join("clone")})).unwrap();
+    Store(f.0.clone()).forget(1, |_| Ok(())).unwrap();
+    assert!(kept());
+    let listed = git(&room.path, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains(&forgotten), "{listed}");
+}
+
+#[test]
+fn submodule_work_is_never_reported_as_applied() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let module = f.0.join("module");
+    fs::create_dir(&module).unwrap();
+    git(&module, &["init", "-q"]);
+    fs::write(module.join("a"), "a\n").unwrap();
+    commit(&module);
+    git(&room.path, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", module.to_str().unwrap(), "sub"]);
+    commit(&room.path);
+    git(&room.path, &["config", "diff.ignoreSubmodules", "all"]);
+    let (id, dir) = mission(&room, |dir| {
+        git(dir, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+        fs::write(dir.join("sub/a"), "work\n").unwrap();
+    });
+    let refusal = room.apply(&id).unwrap_err();
+    assert!(refusal.contains("submodule") && refusal.contains(dir.to_str().unwrap()), "{refusal}");
+    assert_eq!(events(&room, &id, "applied"), 0);
+    let job = room.ui("job", &json!({"id":id})).unwrap();
+    assert_eq!((&job["unapplied"], &job["can_apply"]), (&json!(true), &json!(false)));
+    assert!(field(&job, "apply_error").contains("submodule"));
+    // Even a matching record does not make it safe to delete.
+    let changes = runner::Changes::read(&dir, field(&job, "base")).unwrap();
+    fs::write(room.data.join(format!("{id}.applied")), &changes.fingerprint).unwrap();
+    assert!(room.discard_workspace(&id, false).is_err());
+    room.discard_workspace(&id, true).unwrap();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn the_job_view_explains_ignored_files_and_unusable_changes() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    fs::write(room.path.join(".gitignore"), "out/\n").unwrap();
+    commit(&room.path);
+    let (id, dir) = mission(&room, |dir| {
+        fs::create_dir(dir.join("out")).unwrap();
+        fs::write(dir.join("out/report.md"), "deliverable").unwrap();
+        fs::write(dir.join("out/log"), "x").unwrap();
+    });
+    let job = room.ui("job", &json!({"id":id})).unwrap();
+    assert_eq!((&job["ignored_files"], &job["unapplied"]), (&json!(2), &json!(false)));
+    std::os::unix::fs::symlink("tracked", dir.join("link")).unwrap();
+    let job = room.ui("job", &json!({"id":id})).unwrap();
+    assert!(field(&job, "apply_error").contains("not link"), "{job}");
+    assert_eq!(job["unapplied"], true);
+    fs::remove_file(dir.join("link")).unwrap();
+    // Ignored files alone never force the confirmation.
+    room.discard_workspace(&id, false).unwrap();
+}
+
+#[test]
+fn a_file_replaced_by_a_directory_is_refused_with_the_reason() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, _) = mission(&room, |dir| {
+        fs::remove_file(dir.join("tracked")).unwrap();
+        fs::create_dir(dir.join("tracked")).unwrap();
+        fs::write(dir.join("tracked/x"), "n").unwrap();
+    });
+    let before = snapshot(&room.path);
+    let refusal = room.apply(&id).unwrap_err();
+    assert!(refusal.contains("replaced these files with directories, apply them manually: tracked"), "{refusal}");
+    assert_eq!(snapshot(&room.path), before);
+}
+
+#[test]
+fn user_git_config_does_not_change_the_patch() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    fs::write(room.path.join("long"), numbered("top", "end")).unwrap();
+    commit(&room.path);
+    for (key, value) in [("color.ui", "always"), ("color.diff", "always"), ("diff.context", "0"), ("diff.noprefix", "true")] {
+        git(&room.path, &["config", key, value]);
+    }
+    let edited = |text: String| text.replace("\n10\n", "\nmission\n");
+    let (id, _) = mission(&room, |dir| fs::write(dir.join("long"), edited(numbered("top", "end"))).unwrap());
+    // Context lines let the patch follow an edit elsewhere in the file.
+    fs::write(room.path.join("long"), format!("added above\n{}", numbered("top", "end"))).unwrap();
+    room.apply(&id).unwrap();
+    assert_eq!(fs::read_to_string(room.path.join("long")).unwrap(), format!("added above\n{}", edited(numbered("top", "end"))));
+}
+
+// Apply, undo with Git, and expect the workspace to count as unapplied again.
+fn applied_then_undone(room: &Room, id: &str) {
+    let unapplied = || room.ui("job", &json!({"id":id})).unwrap()["unapplied"] == true;
+    room.apply(id).unwrap();
+    assert!(!unapplied(), "right after apply");
+    git(&room.path, &["checkout", "-q", "."]);
+    assert!(unapplied(), "after undo");
+    assert!(room.discard_workspace(id, false).is_err());
+}
+
+#[test]
+fn an_undone_mode_change_is_unapplied() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, _) = mission(&room, |dir| chmod(&dir.join("tracked"), 0o755));
+    applied_then_undone(&room, &id);
+}
+
+#[test]
+fn an_undone_line_in_repetitive_text_is_unapplied() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    fs::write(room.path.join("same"), "x\n".repeat(10)).unwrap();
+    commit(&room.path);
+    let (id, _) = mission(&room, |dir| fs::write(dir.join("same"), "x\n".repeat(11)).unwrap());
+    applied_then_undone(&room, &id);
+}
+
+#[test]
+fn an_unfinished_apply_is_shown_and_its_backup_kept() {
+    let f = Fixture::new();
+    let room = f.room(1);
+    let (id, _) = coded(&room);
+    fs::create_dir(backup(&room, &id)).unwrap();
+    fs::write(backup(&room, &id).join("only-copy"), "keep").unwrap();
+    let shown = || {
+        let job = room.ui("job", &json!({"id":id})).unwrap();
+        assert_eq!((&job["unfinished_apply"], &job["can_apply"]), (&json!(true), &json!(false)));
+        let message = field(&job, "apply_error");
+        assert!(message.contains(&format!("{id}.apply-backup")) && message.contains("did not finish"), "{message}");
+    };
+    shown();
+    room.discard_workspace(&id, true).unwrap();
+    shown();
+    Store(f.0.clone()).forget(1, |_| Ok(())).unwrap();
+    assert_eq!(fs::read_to_string(backup(&room, &id).join("only-copy")).unwrap(), "keep");
 }

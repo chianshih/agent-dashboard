@@ -259,7 +259,14 @@ impl Store {
             b.projects.retain(|p| p.id != id);
             b.jobs.retain(|j| j.project != id);
             Ok(())
-        })
+        })?;
+        // Outside the board lock. The project database stays for memory import.
+        #[cfg(not(test))]
+        let chats = crate::running;
+        #[cfg(test)]
+        let chats = || Ok(Vec::new());
+        crate::room::remove_worktrees(&self.0, id, chats);
+        Ok(())
     }
 
     // Only Tauri exposes these actions. The MCP tool table has no authority

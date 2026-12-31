@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS work (
     archived INTEGER NOT NULL DEFAULT 0,
     resume INTEGER NOT NULL DEFAULT 0,
     created INTEGER NOT NULL DEFAULT (unixepoch()),
-    updated INTEGER NOT NULL DEFAULT (unixepoch())
+    updated INTEGER NOT NULL DEFAULT (unixepoch()),
+    warnings TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS work_state ON work(state, archived);
 CREATE TABLE IF NOT EXISTS events (
