@@ -467,7 +467,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            files::files_list, files::files_read, files::files_save,
+            files::files_list, files::files_search, files::files_read, files::files_save,
             desktop::alert, desktop::open_folder,
             management::manage_projects,
             room::project_room,

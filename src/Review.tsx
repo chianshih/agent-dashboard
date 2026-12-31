@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 import { parsePatch, type Line } from "./patch";
 function reference(line: Line) {
   return (
@@ -11,16 +11,26 @@ export function Review({
   text,
   file,
   reply,
+  draftKey,
 }: {
   text: string;
   file: string;
+  draftKey?: string;
   reply?: (message: string) => void;
 }) {
   const { lines, rows } = useMemo(() => parsePatch(text, file), [text, file]);
   const [split, toggle] = useState(false);
-  const [selected, pick] = useState<Line>();
-  const [note, write] = useState("");
+  const [initial]=useState<{selected?:Line;note?:string}>(()=>{try{return JSON.parse(localStorage.getItem(draftKey??"")||"{}")}catch{return {}}});
+  const [selected, pick] = useState<Line|undefined>(initial.selected);
+  const [note, write] = useState(initial.note??"");
   const [status, report] = useState("");
+  useEffect(()=>{
+    if(!draftKey)return;
+    try{
+      if(selected&&note)localStorage.setItem(draftKey,JSON.stringify({selected,note}));
+      else localStorage.removeItem(draftKey);
+    }catch{report("Local draft storage unavailable. Copy before leaving.")}
+  },[draftKey,selected,note]);
   function choose(line: Line) {
     if (line.next === undefined && line.old === undefined) return;
     pick(line);

@@ -258,3 +258,33 @@ dialog.fileDesk[open] {
   max-height: 50%;
   overflow: auto;
 }
+
+.panes {position: relative;overflow:hidden}
+.panes > .claudePane, .toolPane {overflow:hidden; border:1px solid var(--line)}
+.toolPane {background:var(--panel);container-type:inline-size}
+.embedded {display:flex;flex-direction:column;height:100%;gap:8px;padding:10px;overflow:auto}
+.embedded .fileGrid {grid-template-columns:clamp(135px,30%,270px) minmax(0,1fr);gap:8px}
+.embedded .fileGrid.solo {grid-template-columns:minmax(0,1fr)}
+.embedded .fileBar {gap:4px}
+.embedded .fileBar button, .fileListPane button {padding:4px 7px}
+.embedded .fileViews {min-height:95px}
+.embedded .fileContent {overflow:auto}
+.embedded .patch {min-height:80px;overflow:auto;flex:1}
+.embedded .reviewDiff {margin-top:0}
+.embedded select, .fileListPane input {min-width:0;width:100%}
+.embedded small {color:var(--muted)}
+@container (max-width: 420px) {
+ .embedded .fileGrid:not(.solo) {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(110px,37%) minmax(140px,1fr);overflow:auto}
+ .embedded .fileListPane {overflow:auto}
+ .embedded .fileListPane > div:last-child {flex-shrink:0}
+}
+.paneBar {position:absolute;z-index:3;touch-action:none}
+.paneBar.side {cursor:col-resize;transform:translateX(-50%)}
+.paneBar.stack {cursor:row-resize;transform:translateY(-50%)}
+.paneBar::before {content:"";position:absolute;inset:0 3px;background:var(--line)}
+.paneBar.stack::before {inset:3px 0}
+.paneBar:is(:hover,:focus-visible,:active)::before {background:var(--accent)}
+.searchProject {display:flex;flex-direction:column;min-height:0;gap:8px}
+.searchProject > div:last-child {overflow:auto}
+.fileListPane .searchProject > div:last-child button {display:block;width:100%;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap;border:0;border-bottom:1px solid var(--line)}
+.searchProject b {color:var(--accent)}

@@ -233,3 +233,154 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+#[derive(Serialize)]
+pub struct SearchResult {
+    matches: Vec<Hit>,
+    scanned: usize,
+    skipped: usize,
+    truncated: bool,
+}
+#[derive(Serialize)]
+struct Hit {
+    path: String,
+    line: usize,
+    excerpt: String,
+}
+
+fn search(root: &Path, query: &str, sensitive: bool) -> Result<SearchResult> {
+    if query.trim().is_empty() || query.len() > 256 || query.contains(['\0', '\n', '\r']) {
+        return Err("Enter a single line of up to 256 bytes".into());
+    }
+    let mut result = SearchResult {
+        matches: vec![],
+        scanned: 0,
+        skipped: 0,
+        truncated: false,
+    };
+    let needle = if sensitive {
+        query.to_owned()
+    } else {
+        query.to_lowercase()
+    };
+    let mut dirs = vec![PathBuf::new()];
+    let mut remaining = 64 * TEXT;
+    let mut visited = 0;
+    let start = std::time::Instant::now();
+    'walk: while let Some(path) = dirs.pop() {
+        let entries = match list(root, &path) {
+            Ok(entries) => entries,
+            Err(e) if path.as_os_str().is_empty() => return Err(e),
+            Err(_) => {
+                result.skipped += 1;
+                continue;
+            }
+        };
+        for item in entries {
+            visited += 1;
+            if visited > 25000 || remaining == 0 || start.elapsed().as_secs() >= 5 {
+                result.truncated = true;
+                break 'walk;
+            }
+            if item.dir
+                && matches!(
+                    item.name.as_str(),
+                    "node_modules"
+                        | "target"
+                        | "dist"
+                        | ".agent-dashboard"
+                        | ".venv"
+                        | "__pycache__"
+                )
+            {
+                result.skipped += 1;
+                continue;
+            }
+            let file = path.join(&item.name);
+            if item.dir {
+                dirs.push(file);
+                continue;
+            }
+            let Ok((_dir, anchored)) = target(root, &file) else {
+                result.skipped += 1;
+                continue;
+            };
+            let Ok((data, _)) = read(&anchored, TEXT) else {
+                result.skipped += 1;
+                continue;
+            };
+            if data.len() > remaining {
+                result.truncated = true;
+                break 'walk;
+            }
+            remaining -= data.len();
+            let Ok(text) = std::str::from_utf8(&data) else {
+                result.skipped += 1;
+                continue;
+            };
+            if text.contains('\0') {
+                result.skipped += 1;
+                continue;
+            }
+            result.scanned += 1;
+            for (index, line) in text.lines().enumerate() {
+                let folded;
+                let haystack = if sensitive {
+                    line
+                } else {
+                    folded = line.to_lowercase();
+                    &folded
+                };
+                if let Some(offset) = haystack.find(&needle) {
+                    let left = haystack[..offset].chars().count().saturating_sub(64);
+                    result.matches.push(Hit {
+                        path: file.to_string_lossy().into_owned(),
+                        line: index + 1,
+                        excerpt: line.chars().skip(left).take(320).collect(),
+                    });
+                    if result.matches.len() >= 200 {
+                        result.truncated = true;
+                        break 'walk;
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn files_search(
+    source: Source,
+    query: String,
+    sensitive: bool,
+    sessions: State<'_, Sessions>,
+) -> Result<SearchResult> {
+    let sessions = sessions.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        search(&source.root(&sessions, false)?, &query, sensitive)
+    })
+    .await
+    .map_err(error)?
+}
+
+#[test]
+fn search_scopes_and_limits_results() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    for name in ["nested", ".git", "node_modules"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("note"), "line 1\nProject 測試\n").unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("nested"), root.join("linked")).unwrap();
+    fs::write(root.join("binary"), "Project 測試\0").unwrap();
+    let result = search(&root, "project 測試", false).unwrap();
+    assert_eq!(result.matches.len(), 1);
+    assert_eq!(result.matches[0].path, "nested/note");
+    assert_eq!(result.matches[0].line, 2);
+    assert!(search(&root, "project 測試", true)
+        .unwrap()
+        .matches
+        .is_empty());
+    fs::write(root.join("many"), "match\n".repeat(300)).unwrap();
+    assert!(search(&root, "match", true).unwrap().truncated);
+    fs::remove_dir_all(root).unwrap();
+}

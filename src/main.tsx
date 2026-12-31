@@ -1,3 +1,6 @@
+import {bounds,divide,geometry,keep,leaves,owner,resize,restore,type Tree,type Axis,type Layouts,type Box} from "./layout";
+import {PaneDividers} from "./PaneDividers";
+import {DockedDiff} from "./DockedDiff";
 import { sessionState, type Status, type Signal } from "./sessionState";
 import { Files } from "./Files";
 import { Desk, FolderActions } from "./Desk";
@@ -87,7 +90,7 @@ function Pane({
   onMetrics,
   prefs,
   visible = active,
-  position,
+  box,
   activate,
   draft,
   displayed,
@@ -98,7 +101,7 @@ function Pane({
   setDraft?:(value:string|undefined)=>void;
   prefs: Preferences;
   visible?: boolean;
-  position?: number;
+  box?: Box;
   activate?: () => void;
   onMetrics: (id: number, data: StatusLine) => void;
   active: boolean;
@@ -348,7 +351,7 @@ function Pane({
   return (
     <section
       style={{
-        order: position,
+        ...bounds(box),
         background:
           prefs.theme === "Paper"
             ? "#faf8f2"
@@ -421,7 +424,7 @@ function App() {
       setShellOpen(false);
       document
         .querySelector<HTMLTextAreaElement>(
-          ".claudePane:not([hidden]) textarea",
+          ".claudePane[data-selected=true] .xterm-helper-textarea",
         )
         ?.focus();
       return;
@@ -453,9 +456,10 @@ function App() {
     [provider],
   );
   const [tabs, setTabs] = useState<Tab[]>([]);
-  const [drafts,setDrafts]=useState<Record<string,string|undefined>>({});
+  const [drafts,setDrafts]=useState<Record<string,string|undefined>>(()=>saved("reviewDrafts",{}));
+  useEffect(()=>{try{localStorage.setItem("reviewDrafts",JSON.stringify(drafts))}catch{setError("Draft storage full. Copy your feedback before closing.")}},[drafts]);
   function draftFor(session:string,message?:string){
-    setDrafts(prev=>({...prev,[session]:message}));
+    setDrafts(prev=>({...prev,[session]:message&&prev[session]?[prev[session],message].join("\n"):message}));
   }
   const [board,setBoard] = useState<Board>();
   const [styles,styleTab] = useState<Record<string,{pin?:boolean;color?:string}>>(()=>saved("tabStyles",{}));
@@ -572,6 +576,58 @@ function App() {
   const [refresh, reload] = useState(0);
   const current = tabs.find((t) => t.id === active);
 
+  const [layouts,setLayouts]=useState<Layouts>(()=>{
+    const old=saved<Split|null>("split",null);
+    const path=workspace.find(t=>t.session===old?.pair?.[0])?.path;
+    return restore(saved("paneLayouts",path&&old?{[path]:{axis:old.axis,ratio:.5,first:old.pair[0],second:old.pair[1]}}:{}));
+  });
+  const [axis,setAxis]=useState<Axis>("side");
+  const [splitTarget,setSplitTarget]=useState("");
+  const splitDialog=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    try{localStorage.setItem("paneLayouts",JSON.stringify(layouts));localStorage.removeItem("split")}
+    catch{setError("Layout storage unavailable.")}
+  },[layouts]);
+  const layoutPath=current?(Object.keys(layouts).find(path=>leaves(layouts[path]).includes(current.session))??current.path):"";
+  const stored=layouts[layoutPath];
+  const tree=stored&&current&&leaves(stored).includes(current.session)?stored:current?.session??"";
+  const shown=keep(tree,key=>visibleTabs.some(t=>t.session===owner(key)))??"";
+  const {panes,bars}=geometry(shown);
+  const split=typeof shown!=="string";
+  const keysInTree=leaves(tree);
+  const origin=panes.has(splitTarget)?splitTarget:current?.session??"";
+  const sourceTab=visibleTabs.find(t=>t.session===owner(origin))??current;
+  function paneLabel(id:string){
+    const tab=tabs.find(t=>t.session===owner(id))??workspace.find(t=>t.session===owner(id));
+    return (id.startsWith("files:")?"Files · ":id.startsWith("diff:")?"Diff · ":"")+(tab?label(tab):id.slice(0,8));
+  }
+  function showSplit(){
+    if(!current||history||worker)return;
+    setSplitTarget(current.session);setAxis(typeof shown==="string"?"side":shown.axis);
+    splitDialog.current?.showModal();
+  }
+  function saveLayout(next:Tree|undefined){
+    setLayouts(prev=>{
+      const result={...prev};
+      if(!next||typeof next==="string") delete result[layoutPath];
+      else result[layoutPath]=next;
+      return result;
+    });
+  }
+  function addPane(id:string){
+    if(!origin||!id)return;
+    const next=divide(tree,origin,id,axis);
+    saveLayout(next);
+    splitDialog.current?.close();
+  }
+  function removePane(id:string){
+    const remaining=keep(tree,k=>k!==id&&owner(k)!==id);
+    saveLayout(remaining);
+    if(current?.session===id&&remaining){
+      const tab=visibleTabs.find(t=>leaves(remaining).includes(t.session));
+      if(tab)select(tab);
+    }
+  }
   const background = workspace.filter(
     (w) => !tabs.some((t) => t.session === w.session),
   );
@@ -650,7 +706,7 @@ function App() {
       document.hasFocus() &&
       !history &&
       !overview &&
-      (current?.session === key || !!pair?.pair.includes(key))
+      !worker && panes.has(key)
     );
   }
   useEffect(() => {
@@ -828,7 +884,7 @@ function App() {
     if (active === tab.id && !history) {
       document
         .querySelector<HTMLTextAreaElement>(
-          "section:not([hidden]) .xterm-helper-textarea",
+          ".claudePane[data-selected=true] .xterm-helper-textarea",
         )
         ?.focus();
     }
@@ -1033,7 +1089,14 @@ function App() {
     setLive((prev) => prev.filter((key) => !keys.has(key)));
     setWorkspace((prev) => prev.filter((w) => w.path !== folder));
     setTabs(rest);
-    if (split?.pair.some((key) => keys.has(key))) setSplit(null);
+    setLayouts(prev=>{
+      const result:Layouts={};
+      for(const [path,layout] of Object.entries(prev)){
+        const remaining=keep(layout,id=>!keys.has(owner(id)));
+        if(remaining&&typeof remaining!=="string")result[path]=remaining;
+      }
+      return result;
+    });
     // Shell panes own their PTYs directly. Unmounting closes them.
     setShells((prev) => prev.filter((s) => s.path !== folder));
     if (shell?.path === folder) {
@@ -1139,20 +1202,6 @@ function App() {
   const preferences = useRef<HTMLDialogElement>(null);
   const [pinned, setPinned] = useState<string[]>(() => saved("pinned", []));
   const [order, setOrder] = useState<string[]>(() => saved("projectOrder", []));
-  const [split, setSplit] = useState<Split | null>(() => saved("split", null));
-  const [axis, setAxis] = useState<Split["axis"]>("side");
-  const splitDialog = useRef<HTMLDialogElement>(null);
-  const pair =
-    !history &&
-    split &&
-    current &&
-    split.pair.includes(current.session) &&
-    split.pair.every((key) => visibleTabs.some((t) => t.session === key))
-      ? split
-      : null;
-  useEffect(() => {
-    localStorage.setItem("split", JSON.stringify(split));
-  }, [split]);
   useEffect(() => {
     localStorage.setItem("appearance", JSON.stringify(prefs));
   }, [prefs]);
@@ -1337,43 +1386,30 @@ function App() {
             Stacked
           </button>
         </div>
-        <p>Choose a second tab to view with {current ? label(current) : ""}.</p>
-        {visibleTabs.length < 2 && (
-          <button
-            onClick={() => {
-              splitDialog.current?.close();
-              newSession();
-            }}
-          >
-            New session…
+        <label>Split this pane
+          <select value={origin} onChange={e=>setSplitTarget(e.target.value)}>
+            {[...panes.keys()].map(key=><option key={key} value={key}>{paneLabel(key)}</option>)}
+          </select>
+        </label>
+        <p>Place another pane {axis==="side"?"to the right":"below"}. Drag the divider to resize.</p>
+        {sourceTab&&<div className="ranges">
+          <button disabled={keysInTree.includes("files:"+sourceTab.session)} onClick={()=>addPane("files:"+sourceTab.session)}>Files &amp; preview</button>
+          <button disabled={keysInTree.includes("diff:"+sourceTab.session)} onClick={()=>addPane("diff:"+sourceTab.session)}>Git diff</button>
+        </div>}
+        {visibleTabs.filter(t=>t.session!==origin&&(!keysInTree.includes(t.session)||keysInTree.length===2)).map(t=>(
+          <button className="recent" key={t.id}
+            disabled={Object.entries(layouts).some(([path,layout])=>path!==layoutPath&&leaves(layout).includes(t.session))}
+            onClick={()=>addPane(t.session)}>
+            {label(t)}<span>{t.path}</span>
           </button>
-        )}
-        {visibleTabs
-          .filter((t) => t.id !== active)
-          .map((t) => (
-            <button
-              className="recent"
-              key={t.id}
-              onClick={() => {
-                if (current)
-                  setSplit({ axis, pair: [current.session, t.session] });
-                splitDialog.current?.close();
-              }}
-            >
-              {label(t)}
-              <span>{t.path}</span>
-            </button>
-          ))}
-        {pair && (
-          <button
-            onClick={() => {
-              setSplit(null);
-              splitDialog.current?.close();
-            }}
-          >
-            Return to one pane
-          </button>
-        )}
+        ))}
+        {visibleTabs.length<2&&<button onClick={()=>{splitDialog.current?.close();newSession()}}>New session…</button>}
+        {typeof tree!=="string"&&<div className="ranges">
+          {(owner(origin)!==origin||[...panes.keys()].some(k=>k!==origin&&owner(k)===k))&&
+            <button onClick={()=>{removePane(origin);splitDialog.current?.close()}}>Remove pane</button>}
+          <button onClick={()=>{saveLayout(undefined);splitDialog.current?.close()}}>Return to one pane</button>
+        </div>}
+        <small>Layout and split drafts are saved locally. A new layout replaces this project's previous layout.</small>
       </dialog>
       <dialog ref={launcher} aria-labelledby="launch-title">
         <div className="row">
@@ -1997,11 +2033,8 @@ function App() {
             {current && !history && !worker && (
               <button
                 title="Split terminal"
-                aria-pressed={!!pair}
-                onClick={() => {
-                  setAxis(pair?.axis ?? "side");
-                  splitDialog.current?.showModal();
-                }}
+                aria-pressed={split}
+                onClick={showSplit}
               >
                 ◫ Split
               </button>
@@ -2211,18 +2244,18 @@ function App() {
             )}
             <div
               hidden={history || !current || !!worker}
-              className={"panes " + (pair?.axis ?? "")}
+              className={"panes " + (typeof shown==="string"?"":shown.axis)}
             >
               {tabs.map((t) => (
                 <Pane
-                  displayed={states[t.id]} draft={drafts[t.session]} setDraft={value=>draftFor(t.session,value)}
+                  displayed={states[t.id]} draft={drafts[t.session]} setDraft={value=>setDrafts(prev=>({...prev,[t.session]:value}))}
                   prefs={prefs}
                   visible={
                     !history && !worker &&
-                    (active === t.id || !!pair?.pair.includes(t.session))
+                    panes.has(t.session)
                   }
                   activate={() => select(t)}
-                  position={pair?.pair.indexOf(t.session)}
+                  box={panes.get(t.session)}
                   key={t.id}
                   {...t}
                   active={!history && !worker && active === t.id}
@@ -2232,6 +2265,20 @@ function App() {
                   update={update}
                 />
               ))}
+              {[...panes].map(([id,box])=>{
+                if(owner(id)===id)return null;
+                const tab=visibleTabs.find(t=>t.session===owner(id));
+                if(!tab)return null;
+                const root=tab.worktree??tab.path;
+                const close=()=>removePane(id);
+                return <div key={id} style={bounds(box)} className="toolPane">
+                  {id.startsWith("files:")?
+                    <Files source={{session:tab.id}} root={root} dock={{key:id,close}}/>:
+                    <DockedDiff path={root} session={tab.session} close={close}
+                      reply={message=>{draftFor(tab.session,message);select(tab)}}/>}
+                </div>
+              })}
+              <PaneDividers bars={bars} adjust={(key,value)=>saveLayout(resize(tree,key,value))}/>
             </div>
           </div>
           <div

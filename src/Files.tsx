@@ -8,10 +8,11 @@ import {
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { FileSearch } from "./FileSearch";
 import { FolderActions } from "./Desk";
 import "./files.css";
 
-type Source = { session: number } | { project: number; mission: string };
+export type Source = { session: number } | { project: number; mission: string };
 type Entry = { name: string; dir: boolean };
 type DocumentData = { path: string; text: string; bytes?: ArrayBuffer };
 const Preview = lazy(() => import("./Preview"));
@@ -36,14 +37,22 @@ export function Files({
   root,
   locked = false,
   changed,
+  dock,
 }: {
   source: Source;
   root: string;
   locked?: boolean;
   changed?: () => void;
+  dock?: {key:string; close:()=>void};
 }) {
   const modal = useRef<HTMLDialogElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!dock);
+  const [searching, search] = useState(false);
+  const [line,setLine] = useState<number>();
+  const [collapsed,collapse]=useState(false);
+  const [storageError,warn]=useState("");
+  const recoveryKey=dock?"dockFile:"+JSON.stringify([root,dock.key]):"";
+  const Container = dock ? "div" : "dialog";
   const [dir, cd] = useState("");
   const [entries, list] = useState<Entry[]>([]);
   const [filter, filterBy] = useState("");
@@ -53,7 +62,7 @@ export function Files({
   const [error, fail] = useState("");
   const [busy, loading] = useState(false);
   const [revision, refresh] = useState(0);
-  const [confirm, setConfirm] = useState<{ next?: string }>();
+  const [confirm, setConfirm] = useState<{ next?: string; line?: number }>();
   const key = JSON.stringify(source);
   const dirty = !!doc && doc.text !== text;
   const markdown = doc && /\.(md|mdx|markdown|mmd|mermaid)$/i.test(doc.path);
@@ -74,18 +83,40 @@ export function Files({
       live = false;
     };
   }, [open, dir, key, revision]);
-  function move(path?: string) {
+  useEffect(()=>{
+    if(!recoveryKey)return;
+    try{
+      const previous=JSON.parse(localStorage.getItem(recoveryKey)||"null");
+      if(!previous?.path)return;
+      const path:string=previous.path;
+      cd(path.split("/").slice(0,-1).join("/"));
+      if(typeof previous.edits==="string"&&typeof previous.original==="string"){
+        select({path,text:previous.original});
+        edit(previous.edits);
+        setMode("edit");
+      }else void load(path);
+    }catch{warn("File recovery unavailable.")}
+  },[recoveryKey]);
+  useEffect(()=>{
+    if(!recoveryKey||!doc)return;
+    try{
+      localStorage.setItem(recoveryKey,JSON.stringify(dirty?{path:doc.path,original:doc.text,edits:text}:{path:doc.path}));
+      warn("");
+    }catch{warn("Local storage full. Save edits before leaving this pane.")}
+  },[doc,text,recoveryKey,dirty]);
+  function move(path?: string, targetLine?:number) {
     if (busy) return;
     if (dirty) {
-      setConfirm({ next: path });
+      setConfirm({ next: path,line:targetLine });
       return;
     }
-    void load(path);
+    void load(path,targetLine);
   }
-  async function load(path?: string) {
+  async function load(path?: string,targetLine?:number) {
     setConfirm(undefined);
     if (!path) {
-      modal.current?.close();
+      if(dock){localStorage.removeItem(recoveryKey);dock.close();}
+      else modal.current?.close();
       return;
     }
     loading(true);
@@ -101,6 +132,8 @@ export function Files({
             data,
           );
       if (value.includes("\0")) throw Error("Binary file");
+      setLine(targetLine);
+      if(targetLine)cd(path.split("/").slice(0,-1).join("/"));
       select({ path, text: value, bytes });
       edit(value);
       setMode("preview");
@@ -135,7 +168,7 @@ export function Files({
   }
   return (
     <>
-      <button
+      {!dock&&<button
         title="Workspace files"
         onClick={() => {
           setOpen(true);
@@ -143,11 +176,11 @@ export function Files({
         }}
       >
         Files
-      </button>
-      <dialog
-        ref={modal}
+      </button>}
+      <Container
+        ref={(node:HTMLDivElement|HTMLDialogElement|null)=>{if(node instanceof HTMLDialogElement)modal.current=node}}
         aria-label="Workspace files"
-        className="fileDesk"
+        className={dock?"fileDesk embedded":"fileDesk"}
         onCancel={(e) => {
           e.preventDefault();
           if (confirm) setConfirm(undefined);
@@ -168,23 +201,31 @@ export function Files({
       >
         <div className="fileBar">
           <b>Files</b>
+          {dock&&<button onClick={()=>collapse(!collapsed)} aria-pressed={!collapsed}>Browse</button>}
           <small title={root}>{root}</small>
-          <FolderActions path={root} />
+          {!dock&&<FolderActions path={root} />}
           <button onClick={() => move()} disabled={busy}>
             Close
           </button>
         </div>
+        {storageError&&<small role="alert">{storageError}</small>}
+        {dock&&dirty&&<small>Unsaved draft stored locally until saved or discarded</small>}
         {error && <p role="alert">{error}</p>}
         {confirm && (
           <div className="fileBar" role="alert">
             <b>Discard unsaved edits?</b>
             <button onClick={() => setConfirm(undefined)}>Keep editing</button>
-            <button onClick={() => load(confirm.next)}>Discard edits</button>
+            <button onClick={() => load(confirm.next,confirm.line)}>Discard edits</button>
           </div>
         )}
         {open && (
-          <div className="fileGrid" inert={!!confirm}>
-            <div className="fileListPane">
+          <div className={"fileGrid"+(collapsed?" solo":"")} inert={!!confirm}>
+            <div className="fileListPane" hidden={collapsed}>
+              <div className="fileBar">
+                <button aria-pressed={!searching} onClick={()=>search(false)}>Folder</button>
+                <button aria-pressed={searching} onClick={()=>search(true)}>Full text</button>
+              </div>
+              {searching?<FileSearch source={source} go={move}/>:<>
               <div className="fileBar">
                 <button
                   disabled={!dir}
@@ -222,6 +263,7 @@ export function Files({
                     );
                   })}
               </div>
+              </>}
             </div>
             <div className="fileContent">
               {doc ? (
@@ -238,7 +280,7 @@ export function Files({
                       <>
                         <button
                           aria-pressed={mode === "preview"}
-                          onClick={() => setMode("preview")}
+                          onClick={() => {setLine(undefined);setMode("preview")}}
                         >
                           Preview
                         </button>
@@ -292,7 +334,7 @@ export function Files({
                       <div className="filePreview" key={doc.path}>
                         <PreviewBoundary>
                           <Suspense fallback={<p>Loading preview…</p>}>
-                            <Preview
+                            <Preview key={line} line={line}
                               path={doc.path}
                               bytes={doc.bytes}
                               text={text}
@@ -310,7 +352,7 @@ export function Files({
             </div>
           </div>
         )}
-      </dialog>
+      </Container>
     </>
   );
 }

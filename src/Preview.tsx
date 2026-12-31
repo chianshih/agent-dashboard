@@ -131,7 +131,7 @@ function Pdf({ bytes }: { bytes: ArrayBuffer }) {
     </>
   );
 }
-function Code({ text, lang }: { text: string; lang: string }) {
+function Code({ text, lang, line }: { text: string; lang: string; line?: number }) {
   const [query, search] = useState("");
   const [index, go] = useState(0);
   const code = useRef<HTMLPreElement>(null);
@@ -152,7 +152,7 @@ function Code({ text, lang }: { text: string; lang: string }) {
         : [],
     [query, lines],
   );
-  const selected = matches[index];
+  const selected = !query&&line ? line-1 : matches[index];
   useEffect(() => {
     if (selected !== undefined && code.current) {
       const el = code.current;
@@ -192,7 +192,7 @@ function Code({ text, lang }: { text: string; lang: string }) {
         ) : query ? (
           "No matches"
         ) : (
-          lang
+          line ? "Line "+line : lang
         )}
       </div>
       <pre ref={code}>
@@ -208,10 +208,12 @@ function Code({ text, lang }: { text: string; lang: string }) {
   );
 }
 export default function Preview({
+  line,
   bytes,
   text,
   path,
 }: {
+  line?: number;
   bytes?: ArrayBuffer;
   text: string;
   path: string;
@@ -226,6 +228,7 @@ export default function Preview({
   );
   if (image) return <Picture blob={image} alt={path} />;
   if (bytes) return <Pdf bytes={bytes} />;
+  if (line) return <Code text={text} lang={ext} line={line} />;
   if (["mermaid", "mmd"].includes(ext)) return <Diagram source={text} />;
   if (["md", "markdown", "mdx"].includes(ext) && text.length < 300000)
     return (
