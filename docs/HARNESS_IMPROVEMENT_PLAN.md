@@ -38,11 +38,28 @@
 
 3B 驗證（2026-12-31）：工作區 Rust 87 通過、6 略過。從 index 匯出到獨立目錄，離線 npm ci、前端建置、Rust 85 通過、6 略過、mock room 通過。兩個測試的差異是工作區原有的費用修改。桌面 smoke 使用私有 tmux、假 CLI 和暫存 Git 專案，驗證語法高亮、圖片、PDF 畫布、Markdown、Mermaid、Live 編輯、取消捨棄、儲存、Diff 對照及留言草稿、Mission hook、接回對話後的工作區、重啟。無付費模型呼叫。未涵蓋所有 PDF 字型、複雜圖表、實際拖放與外部應用程式。檔案限制與操作方式見 [使用手冊](USER_GUIDE.md)。
 
+### 0.2 開發套餐與順序（2026-12-31）
+
+P 編號代表使用者功能，Step 代表 Harness 工程階段。先完成 Step 4 → 5 → 6，再按 P3 → P5 → P4 → P6 → P7 → P8 擴充。P1、P2 已併入 Step 3。本表是規劃，工期沿用初次估算（單人初版，未扣除重疊工作），不代表驗證或上線日期。
+
+| 順序 | 套餐 | 功能編號與範圍 | 估計天數 | 驗收重點 |
+| --- | --- | --- | --- | --- |
+| 1 | P1 日常操作效率 | A01 桌面通知、A02 全域搜尋、A03 Inbox、A04 進度摘要、A05 外部開啟、A07 置頂配色命名、A08 路徑拖放、B11 終端搜尋 | 5–10 | 已整合，見 §0.1 |
+| 2 | P2 成果審查 | B01 檔案總管、B02 程式碼編輯、B03 Markdown、B04 圖片／PDF／Mermaid、B05 逐行留言、B06 左右 Diff | 12–22 | 已整合，見 §0.1 |
+| 3 | P3 工作區 | B07 任意分割、B08 專案版面保存、B15 全文搜尋、A12 快捷鍵設定 | 10–20 | 並排終端、預覽與 Diff，重啟還原，不重開 PTY 或遺失草稿 |
+| 4 | P5 AI 自動化管理 | A09 任務範本、B10 額度監控、B13 活動時間軸、C06 CI 失敗修復、C13 Dashboard CLI | 12–23 | 重用 Step 5 授權和 Step 6 指標。C06 先用測試紀錄驗證，待 C05 接通實際 CI |
+| 5 | P4 Git 工作流 | A06 Fetch／Pull／Push、B09 Worktree 初始化、B12 部分暫存、C03 PR、C04 Issue 派工、C05 Actions | 12–22 | 在暫存 repo 測衝突與分段暫存。初始化指令需明確啟用，遠端寫入需授權 |
+| 6 | P6 原生 Chat | C01 Chat UI、C02 Chat 與 Terminal 切換 | 14–29 | 同一對話保留上下文，避免雙重送出，保留原生 CLI |
+| 7 | P7 Web 開發 | C07 瀏覽器、C08 Design Mode 元素檢視、C09 瀏覽器自動化 | 14–28 | 用本機測試頁驗證元素定位，隔離網頁與桌面權限 |
+| 8 | P8 遠端工作站 | D01 SSH、D02 Headless Server、D03 Web 管理、D04 手機管理 | 45–90 | 先測連線、授權與撤銷，再測斷線恢復及跨裝置決策 |
+
+跨階段相依項目以一次實作、重複使用為原則。P5 的額度資料與 Step 6 的費用估算分開顯示，P4 不提前開啟自動執行，P8 須先驗證 Step 5 權限邊界。
+
 **接手後的第一件事**（依序）：
 
 1. 用 `git log --oneline` 和 `git status` 確認目前在哪個階段。工作區裡未提交的 `cost`、`git/message`、`DailyCost`、`GitPanel`、`desktop_smoke`、`USER_GUIDE` 改動是使用者自己的，不要 commit（見 §2.2）。
 2. 重跑 §4 的驗證指令，確認基準線是綠的。
-3. 下一階段是 Step 4，參考 §5.4。開始前先核對 §3.3 的 Memory 驗證決策。
+3. 依 §0、§0.2 的進度繼續。Step 4 的決策已確認，見 §3.1。
 
 ---
 
@@ -138,6 +155,8 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 | 暫停點 | 第 2 階段完成後中止，不自動開始第 3 階段 | 3 之後 |
 | 介面語言 | 維持英文，只統一用語（不做 i18n、不翻繁中） | 3 |
 | Memory 方向 | SQLite 為唯一來源；拿掉 Stop hook；Markdown 改為匯出 | 4 |
+| Step 4 匯入 | 舊 Markdown 自動備份並匯入 proposed，SQLite 產生唯讀匯出 | 4 |
+| Step 4 驗證 | 只有 worker completed 且 Main close 才自動驗證該 run 的提案，標記 main-review | 4 |
 
 ### 3.2 主 session 已決定的設計細節（可被使用者推翻）
 
@@ -150,7 +169,6 @@ Agent Dashboard 是 Ubuntu 桌面 App（Tauri 2；Rust 後端在 `src-tauri/src`
 
 1. **（第 5 階段開始前必問）Claude coding worker 的權限模式**。現況是 `claude -p` 不帶 `--permission-mode`，能不能寫檔和跑指令取決於每個人的全域設定。選項見 §5.5.3。
 2. **（第 2 階段未做，仍待確認）是否做「每個專案的 setup 指令」**：建立 worktree 後自動跑使用者設定的指令（例如 `npm ci`）。這會讓 Dashboard 自動執行指令，屬於行為擴張。
-3. **（第 4 階段，建議確認）Main review 結案時自動把該 mission 的 memory 標成 verified**。這改變了「verified」的信任含義（從「人確認過」變成「人或 Main 確認過」）。
 4. **（第 3 階段，建議確認）次要 UI 項目的範圍**：輪詢改事件、首次使用檢查清單、拆分 `main.tsx`。使用者同意的排序只明列「Hook 狀態偵測和桌面通知」，這三項來自同一份檢討但沒有被單獨確認。
 5. **（第 3 / 6 階段）新增依賴**：桌面通知若用 `tauri-plugin-notification`、前端單元測試若用 `vitest`，都是新依賴。§5.3 與 §5.6 有不加依賴的替代方案。
 
